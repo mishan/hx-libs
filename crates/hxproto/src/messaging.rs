@@ -221,6 +221,8 @@ wire_enum! {
         Withdrawn = 18,
         /// Identity draft, version 2.
         Stale = 19,
+        /// Identity draft, version 2.
+        Reset = 20,
     }
 }
 
