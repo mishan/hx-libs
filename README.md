@@ -16,7 +16,7 @@ dependencies.
 | `hxhope` | HOPE itself, with no I/O of its own: the handshake as a client or a server plays it, and the cipher and compression it agrees, as a codec between a connection and its socket. |
 | `hxsession` | A client session over the classic control connection: handshake, login, agreement, replies matched to requests, the keep-alive, and the server's pushes as events. It does no I/O of its own, so the same session runs over a TCP socket, a WebSocket to a relay, or a test's script. |
 | `hl-identity` | Hotline-ng's identity objects: keys, device certificates, user cards, attestations, login proofs, registrar records, signed and sealed messages, server key handovers and friendship objects, in deterministic CBOR with domain-separated Ed25519, and no transport. Its specifications are hxd-ng's, and its test vectors, in `crates/hl-identity/vectors/`, are what other implementations check against. hl-delegation builds on it to give agents narrow, revocable authority (its specification is in `crates/hl-delegation/docs/`). |
-| `hldel` | A verifier's state for hl-delegation: its config, and the SQLite database of what is revoked and which requests were allowed. Unix only, and apart from hl-delegation so that crate's users don't build SQLite. |
+| `hldel` | The command for hl-delegation: it signs grants and requests, and decides each request once, from a config and a SQLite database of what is revoked and which requests were allowed. Unix only, and apart from hl-delegation so that crate's users don't build SQLite. Its guide is §7 of `crates/hl-delegation/docs/delegation.md`. |
 
 ## Features and targets
 

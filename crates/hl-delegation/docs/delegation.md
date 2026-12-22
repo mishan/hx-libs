@@ -1,6 +1,6 @@
 # Delegation
 
-Status: draft. Sections are added as they are built: §2 to §6 so far.
+Status: draft. Sections are added as they are built: §2 to §7 so far.
 They are built from the [v1 design](design-v1.md).
 
 hl-delegation lets a person give an agent narrow, short-lived, revocable
@@ -297,3 +297,112 @@ directory is synced after it, before the answer. A file that is missing,
 damaged, another audience's or open to other users is an error, which is not
 a refusal: nothing was decided.
 [The design](design-v1.md) §5 says what is checked, and why.
+
+## 7. Using `hldel`
+
+`hldel --help` lists the commands. Each exits 0 when it did what was asked
+and 2 when it didn't, with why on stderr; only `verify` exits 1, for a
+request it refused. Files it makes are new: it never writes over one.
+
+### 7.1 The agent and the principal
+
+```sh
+hldel keygen-agent agent.key
+hldel grant --identity-key identity.key --agent <public> \
+    --aud builds.<operator fingerprint> --scope 'queue:build.run:acme/*' \
+    --days 3 --out grant
+hldel request --agent-key agent.key --grant-file grant \
+    --aud builds.<operator fingerprint> --action queue:build.run:acme/app \
+    --payload order > request
+```
+
+The agent's owner makes its key and gives the principal the `public` value
+printed. The principal signs the grant with an identity key as `hlid`
+writes them, and gives the grant back. It runs for 7 days unless told
+less, and can't be used without the agent's key. Note its hash, which is
+what revokes it. Several `--aud` or `--scope` are given in byte order, as
+`LC_ALL=C sort` puts them, since a grant holds exactly what was typed.
+
+A key file must be its user's alone: `chmod 600`, and owned by whoever
+runs the command.
+
+### 7.2 The verifier
+
+Make a directory of mode 0700, owned by the verifier's user, and as that
+user:
+
+```sh
+hldel init --config config.toml --db state/db
+hldel verify --config config.toml --db state/db --payload order \
+    --action queue:build.run:acme/app < request
+```
+
+A config made under umask 002 is its group's to write, and is refused
+until `chmod g-w`. `init` prints the clock it went by and the mark: every
+request signed up to the mark is refused, so a new database allows nothing
+for about two minutes. An `init` that failed or was killed can leave a file
+that `verify` refuses: delete it and run `init` again.
+
+`--action` is what the service derived from the payload, never what the
+requester said it was. `verify` prints one line, or none:
+
+- `allowed principal=<fp> agent=<fp> grant=<hex> body=<hex> action=<a>`,
+  exit 0;
+- `refused step=<n> reason=<word>`, exit 1, with a word of §4.1;
+- nothing, exit 2: it could not decide, or could not say so.
+
+**Before acting, a caller checks all of these:**
+
+1. the exit status is 0;
+2. stdout is exactly one whole line, newline included, that starts
+   `allowed `;
+3. the bytes it is about to act on have the SHA-256 that `body` gives.
+   The file may have changed since it was read.
+
+Nothing on stderr is a decision, and none of it should reach the
+requester. After an exit 2 the same request may be sent again. If the
+answer to that is `replay`, it was allowed once and perhaps not acted on:
+the agent signs a new request, as it does for `mark`.
+
+`verify` refuses to start with stdout closed. It knows that by finding
+/dev/null open both to read and to write, so a caller that opens it so
+itself is refused too; `> /dev/null` is not.
+
+### 7.3 Revoking
+
+```sh
+hldel revoke --db state/db --grant-hash <hex> --note 'laptop lost'
+hldel revoke --db state/db --key <fingerprint>
+hldel revoked --db state/db
+```
+
+`--key` takes the fingerprint of an agent's or a principal's key, and both
+options may be repeated. A verify that starts after `revoke` exits 0 can't
+use what it revoked. After an exit 2 they may be revoked or not: run it
+again until it exits 0. The database keeps no list of grants, so `revoke`
+can't tell a mistyped hash from a right one, and says so.
+
+Revoking a grant doesn't stop its issuer from signing another, and nothing
+un-revokes. To stop an agent, revoke its key. To stop a principal, revoke
+their key or, for a while, take their root out of the config. A key that a
+registrar has frozen or rotated is good here until it is revoked here.
+
+### 7.4 Copies and restores
+
+Copy the database with SQLite's `.backup`, not `cp`, and `chmod 600` the
+copy, which is otherwise refused. A restored copy, a rolled back snapshot
+among them, has forgotten what was allowed and revoked since it was made:
+
+1. Stop every `hldel` command, not only verifiers.
+2. Replace the file, and delete any `-journal`, `-wal` and `-shm` beside it.
+3. Revoke again what was revoked since the copy.
+4. Check the clock against another source and correct it, then run
+   `hldel fence --db state/db`. Only then start a verifier.
+
+`fence` raises the mark to two minutes past the clock and prints both. If
+the clock was found slow afterwards, correct it and fence again before any
+verifier starts. If it ever ran ahead while requests were allowed, give
+`--until` a time 120 s past the latest it showed, such as
+`2027-01-31T00:00:00Z`. The mark never goes down, so one set far ahead by
+mistake refuses everything until then; the way out is a new audience id
+with a new database.
