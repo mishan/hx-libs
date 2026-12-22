@@ -21,3 +21,7 @@ toml = { version = "1", default-features = false, features = ["parse", "serde", 
 [dev-dependencies]
 # For hl-delegation's reference checker and conformance test, included by path.
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# inotify, to count how often the database is opened.
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }

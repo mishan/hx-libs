@@ -10,7 +10,7 @@ use hl_delegation::scope::Action;
 use hl_identity::{AgentKey, Fingerprint, IdentityKey, PublicKey};
 use hldel::config::Config;
 use hldel::{db, decide, Answer, Error};
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 
 pub const NOW: u64 = 1_800_000_000;
 pub const PAYLOAD: &[u8] = b"payload";
@@ -169,6 +169,11 @@ pub fn raw(path: impl AsRef<Path>) -> Connection {
     let conn = Connection::open(path).unwrap();
     conn.busy_timeout(std::time::Duration::ZERO).unwrap();
     conn
+}
+
+pub fn raw_insert(conn: &Connection, n: u32) -> rusqlite::Result<usize> {
+    let sql = "INSERT INTO seen (agent, id, time) VALUES (?1, ?2, ?3)";
+    conn.execute(sql, params![agent(), id(n), NOW.to_be_bytes()])
 }
 
 pub fn locked(path: &Path) -> bool {
