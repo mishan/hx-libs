@@ -14,9 +14,9 @@ allowed to ask for.
 - **Verifier**: the service about to act. Configured with:
   - an **audience id**: `<name>.<operator fingerprint>`, the fingerprint
     as hl-identity displays it (52 Crockford base32 characters), so two
-    deployments never share one. One seen store serves one audience; the
-    seen file records its audience and refuses another. Split stores for
-    one audience are unsupported;
+    deployments never share one. One database serves one audience; it
+    records its audience and refuses another. Split databases for one
+    audience are unsupported;
   - **roots**: entries {principal identity key, scopes}. A key listed
     twice is a config error. Roots are config: narrowing one takes
     effect at once.
@@ -114,18 +114,33 @@ field type, refused at step 1.
 A failure at any step leaves the seen store unchanged, unless the store
 itself failed while writing (section 6).
 
-## 5. Inputs that fail closed
-- The revocation file: one entry a line, `grant <64 lowercase hex>` or
-  `key <fingerprint>`; `#` comments and blank lines allowed; its last
-  line is `end`, with nothing after it. A file of only `end` revokes
-  nothing; a file without it is refused, so a truncated list (to zero
-  bytes, or at a line boundary) never reads as a shorter one.
-- The identities file: one fingerprint a line (the operator copies
-  hxd's `revoked_identities` into it), same comment and `end` rules.
-- Config, revocation, identities or seen file missing, unreadable,
-  truncated or with any bad line: every request is refused. A duplicate
-  root is a config error.
-- What v1 gives: revocation by these hand-edited lists. A registrar's
+## 5. Files
+What programs change is in a database; what a person writes, or is written
+once, is a file.
+
+- **The config,** TOML: `audience`, and `[[root]]` entries with `key` (hex)
+  and `scopes`. Unknown keys, a duplicate root, a scope or audience that
+  doesn't parse, and an empty file are errors. A person writes it and
+  programs only read it. Cut short, it either fails to parse or names fewer
+  roots, so it can only allow less.
+- **The database,** SQLite, one file on a local disk: the revoked grant
+  hashes and key fingerprints, with when and an optional note; the seen
+  requests and `pruned_through` (section 6); the audience it serves; a
+  schema version. `hldel init` creates it, never over a file already
+  there, and nothing else does.
+- **Keys,** one file each: the seed in hex, as `hlid` writes them, created
+  0600 and never written over. One that others can read is refused.
+
+A config, database, payload or request that is missing, unreadable,
+damaged, of another audience or of another schema version refuses every
+request. The database is opened without permission to create it, and
+checked (`quick_check`) before each decision.
+
+- Restoring an old copy of the database brings back revoked grants and
+  forgets recent requests, and nothing can detect it. After a restore,
+  revoke again what is missing, and allow nothing until 1020 s after the
+  copy was replaced.
+- What v1 gives: revocation by an operator's `hldel revoke`. A registrar's
   freeze or rotation doesn't reach the verifier until an operator lists
   the key, and until then a thief holding the principal's key can mint
   new grants: the gap is the operator's reaction time, not the grant
@@ -133,8 +148,8 @@ itself failed while writing (section 6).
   which also covers any renewal grants signed ahead with later `nbf`.
 
 ## 6. Seen store
-A trait; tests use an in-memory one; the CLI's is a file under a lock,
-fsynced before `allowed` is printed. Pruning happens at insert, by the
+A trait; tests use an in-memory one, and the CLI's is the database.
+Pruning happens at insert, by the
 verifier's clock: an entry goes once `now > time + 1020` (the 600 s
 window, the 120 s skew, 300 s margin; saturating). The store keeps
 `pruned_through`, the newest request `time` of any entry it has removed
@@ -169,7 +184,19 @@ when the clock passes that false time. Deleting the store to
 recover is unsafe: requests still in their window can be replayed, as can
 ones signed at the false time once the clock reaches it.
 
-A torn or corrupt seen file is refused, never read as empty.
+**In SQLite:** one `BEGIN IMMEDIATE` transaction reads the revocations, runs
+`verify` and records the entry, so once `hldel revoke` returns, no later
+allow uses what it revoked. `check` runs first, outside it, so requests
+that fail steps 1-8 never wait for or hold the lock. The journal is a
+rollback journal with `synchronous=EXTRA`: with less, a power cut just
+after a commit can undo it. `allowed` is printed only after the commit
+returns. A verifier waits 5 s for the lock, then refuses. Any database
+error is a refusal.
+
+**A limit per agent:** past 1,000 requests still held for one agent, an
+insert is an error and changes nothing. Entries are never evicted to make
+room, which would allow a replay. So one agent's flood is bounded and
+refuses only that agent.
 
 The CLI reads the payload once, hashes those bytes, and prints the hash
 in its `allowed` line; the caller acts only on bytes with that hash.
@@ -217,23 +244,40 @@ in its `allowed` line; the caller acts only on bytes with that hash.
   seen-store error is Refused.
 - I7 No hidden order: the answer doesn't depend on the order of roots,
   a root's scopes, or revocation entries.
-- I8 Replay (slice 4): N separate `hldel verify` processes on one seen
-  file and one request allow exactly one.
+- I8 Replay (slice 4): N separate `hldel verify` processes on one database
+  and one request allow exactly one; killed at any point, a verifier
+  leaves a database in which a request it allowed is refused.
 - I9 Fail closed (slice 4): every input file x {missing, unreadable,
-  truncated, one bad line, duplicate root, another audience's seen
-  file} refuses every request.
+  empty, truncated at every length, damaged, not a regular file}, a
+  duplicate root, and a database of another audience or schema refuse
+  every request, and none is created or changed.
 - I10 Seen edges (slice 4): replay at `time + 600`, at the prune edge,
   and after the clock steps back past a prune is refused.
 - Fail-first: a written list of mutations (each check removed or
   loosened) and the invariant expected to catch each.
 
 ## 8. CLI `hldel`
-`keygen-agent`, `grant`, `request`, and `verify --aud ID --config FILE
---revoked FILE --identities FILE --seen FILE --payload FILE --action A
-< request`. Prints `allowed principal=<fp> agent=<fp> action=<a>
-grant=<hex> body=<hex>` (exit 0; `body` is the SHA-256 of the payload
-bytes it verified), `refused step=<n> <why>` (exit 1), or an error
-(exit 2). A caller allows only on exit 0 with an `allowed` line.
+Its own crate, so hl-delegation's users don't build SQLite.
+
+- `hldel keygen-agent PATH`
+- `hldel grant --identity KEY --agent FP|HEX --aud ID... --scope S...
+  [--days N] -o FILE`
+- `hldel request --agent KEY --grant FILE --aud ID --action A --payload
+  FILE`, to stdout
+- `hldel init --config FILE --db FILE`
+- `hldel verify --config FILE --db FILE --payload FILE --action A
+  < request`
+- `hldel revoke --db FILE (--grant HEX | --key FP)... [--note TEXT]`, all or
+  none, and `hldel revoked --db FILE` to list them. Nothing un-revokes in
+  v1: sign a new grant, or use a new key.
+
+`verify` prints one line on stdout: `allowed principal=<fp> agent=<fp>
+action=<a> grant=<hex> body=<hex>` (exit 0; `body` is the SHA-256 of the
+payload bytes it verified), or `refused step=<n> reason=<word>` (exit 1),
+each word one of a fixed set. An error prints nothing there and exits 2. What
+else there is to say, a file's name or SQLite's message, goes to stderr with
+control characters escaped, and none of it should reach the requester. A
+caller allows only on exit 0 with an `allowed` line.
 
 ## 9. Why no Quint model
 `verify` is a pure function of its parameters plus one atomic insert;
@@ -248,7 +292,8 @@ flowchart LR
   p([principal, listed as a root]) -->|grant: agent, aud, scopes, 7 days| a([agent])
   a -->|request: aud, action, payload hash, id, grant| v
   ad([service adapter]) -->|action derived from the payload| v
-  v -->|insert agent + id| s[(seen store)]
+  o([operator]) -->|hldel revoke| s[(database: revoked, seen)]
+  v -->|read revoked, insert agent + id| s
 ```
 ```mermaid
 sequenceDiagram
@@ -258,8 +303,9 @@ sequenceDiagram
   A->>V: request + payload
   V->>V: 1-3 request, audience, action, time
   V->>V: 4-8 grant, root, window, containment, covering
-  V->>V: 9 revocation
-  V->>S: insert (agent, id) if absent
+  V->>S: begin
+  V->>S: 9 revocation
+  V->>S: 10 insert (agent, id) if absent, commit
   V-->>A: allowed (principal) or refused (step)
 ```
 
@@ -274,7 +320,8 @@ sequenceDiagram
    vectors; the reference must fail against a deliberately wrong stub
    before the real code lands.
 3. Revocation types, SeenStore trait (in-memory), steps 9-10, I5-I7.
-4. `hldel` CLI, file formats, fail-closed loading, file seen store,
-   I8-I10.
+4. The `hldel` crate, in two PRs: the config and the database, held to the
+   conformance test, I10 and what I9 says of files; then the CLI, I8 and
+   I9 whole.
 5. (outside this repository) the build queue's adapter with its
    canonical-form test, and the queue calling `hldel verify`.
