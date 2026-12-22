@@ -6,10 +6,11 @@ use crate::catalog::{
     catalog, in_rejects, items, object_paths, readers, world, Item, Kind, NOT_OBJECT_KEYS,
 };
 
-/// Where a box is altered: its form byte, the sender key a deniable box
-/// carries, and each end of its encapsulated key and its ciphertext.
-/// Every other byte is ciphertext, and a box that opens whatever its
-/// middle says would be broken AES-GCM, not this crate.
+/// Where a box is altered: its form byte, each end of the sender key a
+/// deniable box carries, of its encapsulated key and of its ciphertext.
+/// The bytes between are the middle of a key or of the ciphertext, which
+/// HPKE's key schedule and AES-GCM's tag bind as a whole: a box that
+/// opened whatever they said would be broken HPKE, not this crate.
 fn sealed_positions(bytes: &[u8]) -> Vec<usize> {
     let enc = if bytes[0] == hl_identity::sealed::DENIABLE_BOX {
         33
@@ -74,6 +75,8 @@ fn no_altered_copy_is_read() {
                     let Ok(altered) = String::from_utf8(altered) else {
                         continue;
                     };
+                    // Whether parsers canonicalize the texts they are
+                    // handed; canonicalize itself is tested in message.rs.
                     let same = canonicalize(&altered) == canonicalize(text);
                     let mut texts = item.texts.clone();
                     texts[t] = altered;

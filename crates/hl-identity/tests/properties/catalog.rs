@@ -1,7 +1,9 @@
 //! Every object the vector files hold, with the context it is read in
 //! (the clock, the registrar's keys, the session, the certificate a link
 //! form names, the texts a detached form is carried beside), and every
-//! parser the crate exposes, each with the kinds of object it reads.
+//! parser of a type of object the crate exposes, each with the kinds of
+//! object it reads. The untyped readers (`SignedMap::open`, the codec)
+//! are in `no_panic.rs`.
 
 use std::sync::OnceLock;
 

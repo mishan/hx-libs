@@ -5,7 +5,7 @@ use hl_identity::handover::{self, Pinned};
 use hl_identity::message::{self, Article, ChatLine, PrivateMessage, Signed};
 use hl_identity::{
     names, proof, registrar, sealed, verify_login, verify_presented, EnrollRequest, Fingerprint,
-    LoginContext, RecoveryCode, ServerChallenge, SuccessorCode,
+    IdentityKey, LoginContext, RecoveryCode, ServerChallenge, SuccessorCode,
 };
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -29,6 +29,11 @@ fn every_entry_point(bytes: &[u8], context: &Item) {
     }
 
     let _ = hl_identity::cbor::decode_canonical(bytes);
+    if let Ok(map) = hl_identity::SignedMap::open(bytes) {
+        let _ = (map.keys().count(), map.get("v"));
+        let key = IdentityKey::from_seed(&crate::catalog::seed("identity")).public();
+        let _ = map.verify(&key, hl_identity::card::DOMAIN);
+    }
     for deniable in [false, true] {
         let _ = message::unpad(bytes, deniable);
         // At a pad size, so that the map inside is read.
