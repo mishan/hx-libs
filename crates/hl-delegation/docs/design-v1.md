@@ -6,7 +6,6 @@ time; delegation.md is the specification of what has landed.
 Driving use: a build queue takes work orders another person's agent
 writes. Each must say who authorized it and fall inside what they were
 allowed to ask for.
-Tier: critical (authorization).
 
 ## 1. Parties, keys and roots
 - **Principal**: a person, known by an hl-identity identity key. Signs grants.
@@ -30,11 +29,12 @@ Tier: critical (authorization).
   revoke its key; revoking a grant by hash doesn't stop its issuer from
   signing another.
 
-hl-identity gains `IdentityKey::sign_delegation_grant(bytes)`, which
-signs under `hl-delegation/grant/v1` only; no other domain reaches the
-identity key through it (identity keys never sign requests). It also
-makes its signed-map envelope public (`hl_identity::signed::Envelope`:
-`open`, `get`, `keys`, `verify`), so hl-delegation doesn't copy it.
+hl-identity gains `IdentityKey::seal_delegation_grant(unsigned map)`,
+which signs the map under `hl-delegation/grant/v1` only and returns it
+sealed with its `sig`; no other domain reaches the identity key through
+it (identity keys never sign requests). It also makes its signed-map
+envelope public (`hl_identity::SignedMap`: `open`, `get`, `keys`,
+`verify`), so hl-delegation copies neither.
 
 ## 2. Objects
 Canonical CBOR maps (hl-identity's codec), `v` = 1, `sig` (bstr 64) over
@@ -71,8 +71,9 @@ SHA-256 of its exact bytes, `sig` included.
 As delegation.md section 3, plus: a literal resource, and the `p` of a
 prefix pattern `p/*`, has no empty segment, no `.` or `..` segment and
 no leading or trailing `/`; `/*` alone (empty `p`) is refused. Both
-`Scope::parse` and `Action::parse` enforce it. The service's **adapter** derives the canonical
-Action from the payload; the request's `action` must equal it.
+`Scope::parse` and `Action::parse` enforce it. The service's
+**adapter** derives the canonical Action from the payload; the
+request's `action` must equal it.
 
 ## 4. Verification
 Vectors pin the step only, not the wording of `why`.
@@ -143,8 +144,8 @@ in its `allowed` line; the caller acts only on bytes with that hash.
   reached: refused for every field. Also an added unknown key, and a
   valid signature by the wrong key.
 - I4 Confusion: a grant never verifies as a request or as any
-  hl-identity object, and the reverse; `sign_delegation_grant` has no way to
-  sign an hl-identity domain.
+  hl-identity object, and the reverse; `seal_delegation_grant` has no
+  way to sign an hl-identity domain.
 - I5 Monotone: removing a scope from the grant or root, narrowing a
   root, adding any revocation entry, removing an audience, or moving
   `now` past `exp` or before `nbf` never turns Refused into Allowed.
@@ -153,13 +154,13 @@ in its `allowed` line; the caller acts only on bytes with that hash.
   same request is refused; a seen-store error is Refused.
 - I7 No hidden order: the answer doesn't depend on the order of roots,
   a root's scopes, or revocation entries.
-- I9 Fail closed (slice 3): every input file x {missing, unreadable,
+- I8 Replay (slice 4): N separate `hldel verify` processes on one seen
+  file and one request allow exactly one.
+- I9 Fail closed (slice 4): every input file x {missing, unreadable,
   truncated, one bad line, duplicate root, another audience's seen
   file} refuses every request.
-- I10 Seen edges (slice 3): replay at `time + 600`, at the prune edge,
+- I10 Seen edges (slice 4): replay at `time + 600`, at the prune edge,
   and after the clock steps back past the prune mark is refused.
-- I8 Replay (slice 3): N separate `hldel verify` processes on one seen
-  file and one request allow exactly one.
 - Fail-first: a written list of mutations (each check removed or
   loosened) and the invariant expected to catch each.
 
@@ -199,7 +200,7 @@ sequenceDiagram
 ```
 
 ## 11. Slices (each updates delegation.md for what it lands)
-0. hl-identity: `sign_delegation_grant`, and the signed-map envelope
+0. hl-identity: `seal_delegation_grant`, and the signed-map envelope
    made public; tests.
 1. Scope/Action segment rules; Grant sign/parse, unknown-key refusal,
    bounds, vectors, I3 and I4 for grants.

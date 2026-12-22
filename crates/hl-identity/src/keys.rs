@@ -16,7 +16,9 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+use crate::cbor::Value;
 use crate::error::Error;
+use crate::signed;
 
 /// A 32-byte Ed25519 public key.
 pub type PublicKey = [u8; 32];
@@ -210,10 +212,20 @@ impl IdentityKey {
         sign_domain(&self.signing, domain, bytes)
     }
 
-    /// Sign a delegation grant: its map without `sig`, under
-    /// [`DELEGATION_GRANT_DOMAIN`] and no other.
-    pub fn sign_delegation_grant(&self, bytes: &[u8]) -> [u8; 64] {
-        self.sign(DELEGATION_GRANT_DOMAIN, bytes)
+    /// Sign a delegation grant's map, which has no `sig` yet, under
+    /// [`DELEGATION_GRANT_DOMAIN`] and no other, and encode it with its
+    /// `sig`.
+    pub fn seal_delegation_grant(&self, unsigned: Value) -> Result<Vec<u8>, Error> {
+        if !matches!(unsigned, Value::Map(_)) {
+            return Err(Error::NotAMap);
+        }
+        // A second `sig` would make bytes no reader opens, signed anyway.
+        if unsigned.get("sig").is_some() {
+            return Err(Error::BadField("sig"));
+        }
+        Ok(signed::seal(unsigned, |body| {
+            self.sign(DELEGATION_GRANT_DOMAIN, body)
+        }))
     }
 }
 

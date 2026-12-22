@@ -1,13 +1,9 @@
 //! What hl-delegation takes from this crate: the identity key's grant
-//! signature, and the signed-map envelope its objects are opened with.
+//! seal, and the signed map its objects are opened with.
 
-use hl_identity::cbor::{self, Value};
-use hl_identity::keys::{verify_domain, DELEGATION_GRANT_DOMAIN};
-use hl_identity::signed::Envelope;
-use hl_identity::{
-    attestation, card, cert, enroll, envelope, friendship, handover, message, proof, registrar,
-    Error, IdentityKey,
-};
+use hl_identity::cbor::{self, map, Value};
+use hl_identity::keys::DELEGATION_GRANT_DOMAIN;
+use hl_identity::{Error, IdentityKey, SignedMap};
 use serde_json::Value as Json;
 
 const VECTORS: &str = include_str!("../vectors/identity-test-vectors.json");
@@ -19,59 +15,130 @@ fn unhex(s: &str) -> Vec<u8> {
         .collect()
 }
 
-#[test]
-fn a_grant_signature_verifies_under_the_grant_domain_only() {
-    let key = IdentityKey::from_seed(&[1; 32]);
-    let body = b"a grant without its sig";
-    let sig = key.sign_delegation_grant(body);
-    assert_eq!(
-        verify_domain(&key.public(), DELEGATION_GRANT_DOMAIN, body, &sig),
-        Ok(())
-    );
+/// Every `pub const ...DOMAIN: &str` in this crate's source but the
+/// grant's own, read from the source so a domain added later is checked
+/// without being listed.
+fn exported_domains() -> Vec<String> {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut domains = Vec::new();
+    for file in std::fs::read_dir(src).unwrap() {
+        for line in std::fs::read_to_string(file.unwrap().path())
+            .unwrap()
+            .lines()
+        {
+            let line = line.trim();
+            if line.starts_with("pub const ")
+                && line.contains("DOMAIN: &str = \"")
+                && !line.starts_with("pub const DELEGATION_GRANT_DOMAIN:")
+            {
+                let literal = line.split('"').nth(1).unwrap();
+                domains.push(literal.to_owned());
+            }
+        }
+    }
+    domains
+}
 
-    let rotate_ack = format!("{}/ack", registrar::ROTATE_DOMAIN);
-    let others = [
-        card::DOMAIN,
-        cert::DOMAIN,
-        attestation::DOMAIN,
-        enroll::DOMAIN,
-        enroll::CLAIM_DOMAIN,
-        proof::DOMAIN,
-        proof::SERVER_DOMAIN,
-        proof::TRTP_SERVER_DOMAIN,
-        proof::DEVICE_DOMAIN,
-        friendship::OFFER_DOMAIN,
-        friendship::ACCEPT_DOMAIN,
-        friendship::WITHDRAW_DOMAIN,
-        friendship::PAIR_DOMAIN,
-        envelope::DOMAIN,
-        envelope::PUT_DOMAIN,
-        registrar::REGISTER_DOMAIN,
-        registrar::REVOKE_DEVICE_DOMAIN,
-        registrar::REVOKE_IDENTITY_DOMAIN,
-        registrar::ROTATE_DOMAIN,
-        &rotate_ack,
-        registrar::FREEZE_DOMAIN,
-        registrar::REVOKE_ATTESTATION_DOMAIN,
-        registrar::DEVICE_EPOCH_DOMAIN,
-        registrar::RECORDS_DOMAIN,
-        registrar::LOG_DOMAIN,
-        registrar::STATS_DOMAIN,
-        message::MESSAGE_DOMAIN,
-        message::CHAT_DOMAIN,
-        message::NEWS_DOMAIN,
-        handover::DOMAIN,
-        "hl-delegation/request/v1",
-        "hl-delegation/grant/v2",
-        "",
-    ];
-    for domain in others {
+#[test]
+fn a_sealed_grant_verifies_under_the_grant_domain_only() {
+    let key = IdentityKey::from_seed(&[1; 32]);
+    let unsigned = map(vec![
+        ("v", Some(Value::Uint(1))),
+        ("scopes", Some(Value::Text("a:b:c".into()))),
+    ]);
+    let bytes = key.seal_delegation_grant(unsigned.clone()).unwrap();
+    let decoded = cbor::decode_canonical(&bytes).unwrap();
+    assert_eq!(
+        cbor::encode(&decoded.without("sig")),
+        cbor::encode(&unsigned)
+    );
+    let grant = SignedMap::open(&bytes).unwrap();
+    assert_eq!(grant.verify(&key.public(), DELEGATION_GRANT_DOMAIN), Ok(()));
+
+    let domains = exported_domains();
+    assert!(domains.len() >= 25, "only {} domains found", domains.len());
+    for domain in domains
+        .iter()
+        .map(String::as_str)
+        .chain(["", "hl-delegation/grant/v2"])
+    {
+        assert_ne!(domain, DELEGATION_GRANT_DOMAIN);
         assert_eq!(
-            verify_domain(&key.public(), domain, body, &sig),
+            grant.verify(&key.public(), domain),
             Err(Error::BadSignature),
             "{domain:?}"
         );
     }
+}
+
+#[test]
+fn a_grant_seal_refuses_what_is_not_an_unsigned_map() {
+    let key = IdentityKey::from_seed(&[1; 32]);
+    let signed = map(vec![
+        ("v", Some(Value::Uint(1))),
+        ("sig", Some(Value::Bytes(vec![0; 64]))),
+    ]);
+    for (unsigned, refusal) in [
+        (Value::Uint(1), Error::NotAMap),
+        (Value::Array(vec![]), Error::NotAMap),
+        (signed, Error::BadField("sig")),
+    ] {
+        assert_eq!(
+            key.seal_delegation_grant(unsigned.clone()),
+            Err(refusal),
+            "{unsigned:?}"
+        );
+    }
+}
+
+#[test]
+fn open_refuses_anything_but_a_v1_map_with_a_64_byte_sig() {
+    let sig = || Some(Value::Bytes(vec![0; 64]));
+    for (bytes, refusal) in [
+        (
+            map(vec![("v", Some(Value::Uint(0))), ("sig", sig())]),
+            Error::UnsupportedVersion(0),
+        ),
+        (
+            map(vec![("v", Some(Value::Uint(2))), ("sig", sig())]),
+            Error::UnsupportedVersion(2),
+        ),
+        (map(vec![("sig", sig())]), Error::MissingField("v")),
+        (
+            map(vec![("v", Some(Value::Uint(1)))]),
+            Error::MissingField("sig"),
+        ),
+        (
+            map(vec![
+                ("v", Some(Value::Uint(1))),
+                ("sig", Some(Value::Bytes(vec![0; 63]))),
+            ]),
+            Error::BadField("sig"),
+        ),
+        (Value::Array(vec![Value::Uint(1)]), Error::NotAMap),
+    ]
+    .map(|(v, e)| (cbor::encode(&v), e))
+    {
+        assert_eq!(
+            SignedMap::open(&bytes).err(),
+            Some(refusal.clone()),
+            "{refusal}"
+        );
+    }
+}
+
+#[test]
+fn keys_lists_a_key_that_is_not_text() {
+    let Value::Map(mut entries) = map(vec![
+        ("v", Some(Value::Uint(1))),
+        ("sig", Some(Value::Bytes(vec![0; 64]))),
+    ]) else {
+        unreachable!()
+    };
+    entries.push((Value::Uint(7), Value::Uint(0)));
+    let opened = SignedMap::open(&cbor::encode(&Value::Map(entries))).unwrap();
+    assert!(opened.keys().any(|k| *k == Value::Uint(7)));
+    assert_eq!(opened.keys().count(), 3);
 }
 
 #[test]
@@ -93,7 +160,7 @@ fn every_vector_object_opens_to_its_map_and_verifies_by_one_key() {
             continue;
         };
         let bytes = unhex(signed);
-        let env = Envelope::open(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let env = SignedMap::open(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
         let Value::Map(entries) = cbor::decode_canonical(&bytes).unwrap() else {
             panic!("{name}: not a map")
         };
@@ -130,9 +197,9 @@ fn a_map_out_of_canonical_order_is_refused() {
         reversed.extend(cbor::encode(k));
         reversed.extend(cbor::encode(value));
     }
-    assert!(Envelope::open(&bytes).is_ok());
+    assert!(SignedMap::open(&bytes).is_ok());
     assert_eq!(
-        Envelope::open(&reversed).err(),
+        SignedMap::open(&reversed).err(),
         Some(Error::Cbor(cbor::CborError::NotCanonical))
     );
 }

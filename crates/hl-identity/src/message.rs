@@ -73,7 +73,7 @@ pub fn is_canonical(text: &str) -> bool {
 /// }
 /// let _ = Mine.sign(&DeviceKey::from_seed(&[1; 32]));
 /// ```
-pub trait Object: Sized + sealed::Sealed {
+pub trait Object: Sized + private::Sealed {
     const DOMAIN: &'static str;
     /// The texts a detached form is carried beside, one per key of
     /// [`Object::TEXT_KEYS`], so a reader cannot hand over too few.
@@ -112,7 +112,7 @@ pub trait Object: Sized + sealed::Sealed {
     }
 }
 
-mod sealed {
+mod private {
     pub trait Sealed {}
     impl Sealed for super::PrivateMessage {}
     impl Sealed for super::ChatLine {}

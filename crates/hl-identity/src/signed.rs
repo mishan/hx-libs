@@ -11,8 +11,9 @@ pub const VERSION: u64 = 1;
 /// A decoded, canonical map with its signature split out. Not yet
 /// verified — the caller knows which key applies.
 ///
-/// Public so that a crate defining its own signed maps (hl-delegation)
-/// opens and verifies them exactly as this one does.
+/// Public, as [`SignedMap`](crate::SignedMap), so that a crate defining
+/// its own signed maps (hl-delegation) opens and verifies them exactly
+/// as this one does.
 pub struct Envelope {
     pub(crate) value: Value,
     pub(crate) v: u64,
@@ -21,8 +22,9 @@ pub struct Envelope {
 }
 
 impl Envelope {
-    /// Decode and split. Checks canonical form, map-ness, `v`, and the
-    /// shape of `sig`; nothing else.
+    /// Decode and split. Checks canonical form, map-ness, that `v` is
+    /// exactly 1, and the shape of `sig`; nothing else. No size bound
+    /// either: a caller bounds the raw bytes before opening them.
     pub fn open(bytes: &[u8]) -> Result<Envelope, Error> {
         Self::open_upto(bytes, VERSION)
     }
