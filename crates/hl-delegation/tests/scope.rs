@@ -16,7 +16,8 @@ fn grant_scopes_parse_or_refuse() {
         ("github:pr.open:*", Ok(())),
         ("github:*:acme/repo", Ok(())),
         ("*:*:*", Ok(())),
-        ("svc:act:/*", Ok(())),
+        ("svc:act:a/.b/..c/...", Ok(())),
+        ("svc:act:a/.b/*", Ok(())),
         ("svc:act:host:22/path", Ok(())),
         ("svc-2:a-b.c-d:x", Ok(())),
         (&long_resource, Ok(())),
@@ -49,6 +50,13 @@ fn grant_scopes_parse_or_refuse() {
         ("svc:act:caf\u{e9}", Err(ScopeError::Resource)),
         (&too_long_resource, Err(ScopeError::Resource)),
         (&too_long_pattern, Err(ScopeError::Resource)),
+        ("svc:act:/*", Err(ScopeError::Resource)),
+        ("svc:act://*", Err(ScopeError::Resource)),
+        ("svc:act:/a/*", Err(ScopeError::Resource)),
+        ("svc:act:a//*", Err(ScopeError::Resource)),
+        ("svc:act:a//b/*", Err(ScopeError::Resource)),
+        ("svc:act:./*", Err(ScopeError::Resource)),
+        ("svc:act:a/../*", Err(ScopeError::Resource)),
     ];
     for (input, want) in cases {
         assert_eq!(Scope::parse(input).map(|_| ()), *want, "{input:?}");
@@ -65,6 +73,16 @@ fn actions_are_concrete() {
         ("svc:act:*", Err(ScopeError::Resource)),
         ("svc:act:acme/*", Err(ScopeError::Resource)),
         ("svc:act", Err(ScopeError::Shape)),
+        ("svc:act:a/.b/..c/...", Ok(())),
+        ("svc:act:/", Err(ScopeError::Resource)),
+        ("svc:act:/a", Err(ScopeError::Resource)),
+        ("svc:act:a/", Err(ScopeError::Resource)),
+        ("svc:act:a//b", Err(ScopeError::Resource)),
+        ("svc:act:.", Err(ScopeError::Resource)),
+        ("svc:act:..", Err(ScopeError::Resource)),
+        ("svc:act:a/./b", Err(ScopeError::Resource)),
+        ("svc:act:a/../b", Err(ScopeError::Resource)),
+        ("svc:act:a/..", Err(ScopeError::Resource)),
     ];
     for (input, want) in cases {
         assert_eq!(Action::parse(input).map(|_| ()), *want, "{input:?}");
@@ -90,7 +108,6 @@ fn covering() {
         ),
         ("github:pr.open:acme/*", "github:pr.open:acme/repo", true),
         ("github:pr.open:acme/*", "github:pr.open:acme/a/b", true),
-        ("github:pr.open:acme/*", "github:pr.open:acme/", false),
         ("github:pr.open:acme/*", "github:pr.open:acme", false),
         (
             "github:pr.open:acme/*",
@@ -123,7 +140,7 @@ fn containment() {
         ("github:pr.open:acme/*", "github:pr.open:acme/repo", true),
         ("github:pr.open:acme/*", "github:pr.open:acme/repo/*", true),
         ("github:pr.open:acme/*", "github:pr.open:acme/*", true),
-        ("github:pr.open:acme/*", "github:pr.open:acme/", false),
+        ("github:pr.open:acme/*", "github:pr.open:acme", false),
         ("github:pr.open:acme/*", "github:pr.open:acme-evil/*", false),
         ("github:pr.open:acme/*", "github:pr.open:*", false),
         ("github:pr.open:acme/repo", "github:pr.open:acme/*", false),
@@ -155,10 +172,11 @@ fn strings(alphabet: &[char], max: usize) -> Vec<String> {
     all
 }
 
+// Strings the segment rules refuse are left out: they never parse.
 fn small_grants() -> Vec<Scope> {
-    let mut resources: Vec<String> = strings(&['a', '/'], 3);
+    let mut resources: Vec<String> = strings(&['a', '/'], 4);
     resources.extend(
-        strings(&['a', '/'], 3)
+        strings(&['a', '/'], 4)
             .into_iter()
             .filter(|p| p.ends_with('/'))
             .map(|p| format!("{p}*")),
@@ -168,7 +186,7 @@ fn small_grants() -> Vec<Scope> {
     for service in ["*", "a", "b"] {
         for act in ["*", "x", "x.y"] {
             for resource in &resources {
-                out.push(scope(&format!("{service}:{act}:{resource}")));
+                out.extend(Scope::parse(&format!("{service}:{act}:{resource}")).ok());
             }
         }
     }
@@ -179,8 +197,8 @@ fn small_actions() -> Vec<Action> {
     let mut out = Vec::new();
     for service in ["a", "b"] {
         for act in ["x", "x.y", "y"] {
-            for resource in strings(&['a', '/'], 4) {
-                out.push(action(&format!("{service}:{act}:{resource}")));
+            for resource in strings(&['a', '/'], 5) {
+                out.extend(Action::parse(&format!("{service}:{act}:{resource}")).ok());
             }
         }
     }
@@ -189,7 +207,7 @@ fn small_actions() -> Vec<Action> {
 
 // A child a parent contains never covers an action the parent doesn't.
 // Exhaustive over a small alphabet, where every prefix boundary case
-// (`a/` against `a`, `a/` against `a/a`, `/` against `//`) occurs.
+// (`a/*` against `a`, `a/*` against `a/a`, `a/*` against `aa/*`) occurs.
 #[test]
 fn containment_is_sound() {
     let grants = small_grants();

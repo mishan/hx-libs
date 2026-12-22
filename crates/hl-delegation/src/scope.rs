@@ -85,11 +85,14 @@ fn action_ok(s: &str) -> bool {
             .all(|p| !p.is_empty() && p.chars().all(word_char))
 }
 
-/// Printable ASCII without space or `*`.
+/// Printable ASCII without space or `*`, in `/`-separated segments none
+/// of which is empty, `.` or `..`: so no leading, trailing or doubled `/`.
+/// Otherwise `acme/*` would cover `acme/../x` by its bytes while a service
+/// that resolves paths acts on `x`.
 fn resource_ok(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= RESOURCE_MAX
+    s.len() <= RESOURCE_MAX
         && s.bytes().all(|b| (0x21..=0x7e).contains(&b) && b != b'*')
+        && s.split('/').all(|seg| !matches!(seg, "" | "." | ".."))
 }
 
 fn name(s: &str, ok: fn(&str) -> bool, err: ScopeError) -> Result<Name, ScopeError> {
@@ -108,8 +111,8 @@ impl Scope {
         let resource = match resource {
             "*" => Resource::Any,
             _ if resource.len() > RESOURCE_MAX => return Err(ScopeError::Resource),
-            _ => match resource.strip_suffix('*') {
-                Some(p) if p.ends_with('/') && resource_ok(p) => Resource::Under(p.to_owned()),
+            _ => match resource.strip_suffix("/*") {
+                Some(p) if resource_ok(p) => Resource::Under(format!("{p}/")),
                 Some(_) => return Err(ScopeError::Resource),
                 None if resource_ok(resource) => Resource::Is(resource.to_owned()),
                 None => return Err(ScopeError::Resource),
@@ -151,6 +154,27 @@ impl Scope {
                 (Resource::Under(p), Resource::Under(q)) => q.starts_with(p.as_str()),
                 _ => false,
             }
+    }
+}
+
+/// The scope as it was parsed: parsing is exact, so this is the same text.
+impl fmt::Display for Scope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = |n: &Name| match n {
+            Name::Any => "*".to_owned(),
+            Name::Is(x) => x.clone(),
+        };
+        let resource = match &self.resource {
+            Resource::Any => "*".to_owned(),
+            Resource::Is(x) => x.clone(),
+            Resource::Under(p) => format!("{p}*"),
+        };
+        write!(
+            f,
+            "{}:{}:{resource}",
+            name(&self.service),
+            name(&self.action)
+        )
     }
 }
 
