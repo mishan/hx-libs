@@ -1,0 +1,23 @@
+[package]
+rust-version.workspace = true
+name = "hldel"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "What the hldel command is made of: the verifier's config, and its database of seen requests and revocations"
+publish = false
+
+[dependencies]
+hl-delegation = { path = "../hl-delegation" }
+hl-identity = { path = "../hl-identity" }
+# SQLite built in, so every verifier of a database runs the one these tests ran.
+rusqlite = { version = "0.40", default-features = false, features = ["bundled"] }
+# std has no way to ask which user this is.
+rustix = { version = "1", default-features = false, features = ["process", "std"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+
+[dev-dependencies]
+# For hl-delegation's reference checker and conformance test, included by path.
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
