@@ -392,7 +392,7 @@ fn covers(scope: &Scope, action: &Scope) -> bool {
 /// `p` with a character added (a sibling); and two names neither scope
 /// mentions. Witnesses come in pairs where an outer literal could match
 /// one of them.
-fn contains(outer: &Scope, inner: &Scope) -> bool {
+pub fn contains(outer: &Scope, inner: &Scope) -> bool {
     let names = |a: &Option<String>, b: &Option<String>| {
         let mut v = vec!["zz0".to_string(), "zz1".to_string()];
         v.extend(a.iter().chain(b.iter()).cloned());

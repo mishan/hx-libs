@@ -26,11 +26,11 @@ impl Rng {
         z ^ (z >> 31)
     }
 
-    fn below(&mut self, n: usize) -> usize {
+    pub fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
 
-    fn pick<T: Clone>(&mut self, xs: &[T]) -> T {
+    pub fn pick<T: Clone>(&mut self, xs: &[T]) -> T {
         xs[self.below(xs.len())].clone()
     }
 
@@ -38,7 +38,7 @@ impl Rng {
         (0..n).map(|_| self.next() as u8).collect()
     }
 
-    fn shuffle<T>(&mut self, xs: &mut [T]) {
+    pub fn shuffle<T>(&mut self, xs: &mut [T]) {
         for i in (1..xs.len()).rev() {
             xs.swap(i, self.below(i + 1));
         }
@@ -75,7 +75,7 @@ pub fn audience() -> String {
 
 /// Root scopes, and the shared pool of nested resources grant scopes and
 /// actions are drawn from, so containment and covering go both ways.
-const ROOT_SCOPES: &[&str] = &[
+pub const ROOT_SCOPES: &[&str] = &[
     "*:*:*",
     "*:*:*",
     "build:*:*",
@@ -455,7 +455,7 @@ pub fn case(rng: &mut Rng) -> Case {
 }
 
 /// When every sequence starts, and most of [`case`]'s requests are made.
-const START: u64 = 1_800_000_000;
+pub const START: u64 = 1_800_000_000;
 
 /// A well-formed request and the roots it is checked under, as terms a
 /// test may change before they are signed.
