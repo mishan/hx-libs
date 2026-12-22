@@ -4,14 +4,14 @@ use hl_identity::friendship::{Pair, Withdrawal};
 use hl_identity::handover::{self, Pinned};
 use hl_identity::message::{self, Article, ChatLine, PrivateMessage, Signed};
 use hl_identity::{
-    names, proof, registrar, sealed, verify_login, verify_presented, EnrollRequest, Fingerprint,
-    IdentityKey, LoginContext, RecoveryCode, ServerChallenge, SuccessorCode,
+    names, proof, registrar, sealed, verify_login, verify_presented, DeviceCert, EnrollRequest,
+    Fingerprint, IdentityKey, LoginContext, RecoveryCode, ServerChallenge, SuccessorCode,
 };
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::Index;
 
-use crate::catalog::{hex_at, items, world, Input, Item, PARSERS};
+use crate::catalog::{hex_at, items, str_at, unhex32, world, Input, Item, PARSERS};
 
 /// Everything public that reads bytes or text from outside, handed
 /// `bytes`; a panic anywhere fails the property. Results are not looked
@@ -51,19 +51,24 @@ fn every_entry_point(bytes: &[u8], context: &Item) {
         let _ = r.prev_cert();
     }
 
+    // The fixture's own context, under which the untouched login verifies,
+    // so a substituted input is read rather than refused at a key check.
     let v = &w.identity;
-    let key = [7; 32];
-    let challenge = [0xc4; 32];
+    let challenge = unhex32(str_at(v, "login_proof.challenge_hex"));
+    let server_key = unhex32(str_at(v, "login_proof.server_key_hex"));
     let ctx = LoginContext {
         challenge: &challenge,
-        server_key: &key,
-        host: Some("hl.example"),
-        now: 1_757_116_930,
-        skew: 300,
+        server_key: &server_key,
+        host: None,
+        now: v["login"]["now"].as_u64().unwrap(),
+        skew: v["login"]["skew"].as_u64().unwrap(),
     };
     let card = hex_at(v, "card.signed_hex");
     let cert = hex_at(v, "device_cert.signed_hex");
     let proof = hex_at(v, "login_proof.object.signed_hex");
+    let key = DeviceCert::parse(&cert).unwrap().device;
+    assert!(verify_login(&card, &cert, &proof, ctx).is_ok());
+    assert!(verify_presented(&card, &cert, &key, ctx.now, ctx.skew).is_ok());
     let _ = verify_login(bytes, &cert, &proof, ctx);
     let _ = verify_login(&card, bytes, &proof, ctx);
     let _ = verify_login(&card, &cert, bytes, ctx);
@@ -72,7 +77,9 @@ fn every_entry_point(bytes: &[u8], context: &Item) {
 
     let h = &w.handover;
     let served = ServerChallenge::parse(&hex_at(h, "challenges.c2.signed_hex")).unwrap();
-    let chain = [hex_at(h, "handovers.h0_1.signed_hex"), bytes.to_vec()];
+    let first = hex_at(h, "handovers.h0_1.signed_hex");
+    let key = handover::Handover::parse(&first).unwrap().old;
+    let chain = [first, bytes.to_vec()];
     let now = 1_759_708_800;
     let followed = handover::pin(&chain, &served, now);
     let _ = handover::repin(&chain, &followed, &[]);
