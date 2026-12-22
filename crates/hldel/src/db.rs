@@ -52,7 +52,7 @@ const NOTE_MAX_BYTES: usize = 200;
 
 /// Why a store would not record a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Cause {
+pub(crate) enum Cause {
     /// The request is no newer than the mark, so whether it was seen is no
     /// longer known.
     Mark,
@@ -94,7 +94,13 @@ type Sync = fn(&File) -> io::Result<()>;
 
 /// An open database whose place, owner, modes and pragmas are as they
 /// must be. What it holds is checked by [`Database::begin`].
-pub struct Database {
+///
+/// Private, as [`Transaction`] is: a caller could record a request without
+/// asking what is revoked, or whose audience this is.
+/// ```compile_fail,E0603
+/// use hldel::db::Database;
+/// ```
+pub(crate) struct Database {
     conn: Connection,
     dir: File,
     sync: Sync,
@@ -125,7 +131,7 @@ fn pragma(conn: &Connection, name: &str, value: i64) -> Result<(), Error> {
 }
 
 impl Database {
-    pub fn open(path: &Path) -> Result<Database, Error> {
+    pub(crate) fn open(path: &Path) -> Result<Database, Error> {
         // SQLite reads options out of a relative path like `file:db?nolock=1`.
         let path = &fs::canonicalize(path).during(path.display())?;
         let uid = rustix::process::geteuid().as_raw();
@@ -160,7 +166,7 @@ impl Database {
 
     /// Takes the lock, waiting up to 5 s, then checks everything held. The
     /// lock lasts until the transaction commits or is dropped.
-    pub fn begin(&mut self) -> Result<Transaction<'_>, Error> {
+    pub(crate) fn begin(&mut self) -> Result<Transaction<'_>, Error> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -206,24 +212,20 @@ fn schema(conn: &Connection) -> Result<Vec<[String; 4]>, Error> {
 
 /// The store for one decision: an open transaction that at most one insert
 /// commits, so that what it answers true to is on disk.
-pub struct Transaction<'a> {
+pub(crate) struct Transaction<'a> {
     /// None once an insert has used it.
     tx: Option<rusqlite::Transaction<'a>>,
     dir: &'a File,
     sync: Sync,
     audience: String,
-    mark: u64,
+    /// No request signed at or before this can be recorded.
+    pub(crate) mark: u64,
     cause: Option<Cause>,
 }
 
 impl<'a> Transaction<'a> {
-    pub fn audience(&self) -> &str {
+    pub(crate) fn audience(&self) -> &str {
         &self.audience
-    }
-
-    /// No request signed at or before this can be recorded.
-    pub fn mark(&self) -> u64 {
-        self.mark
     }
 
     /// Why the insert failed, if one did. `verify` keeps only its text.

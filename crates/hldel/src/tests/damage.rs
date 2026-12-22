@@ -4,13 +4,13 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
+use crate::db::{revocations, revoke, Cause, Database, Revocation};
 use hl_delegation::seen::SeenStore;
 use hl_identity::Fingerprint;
-use hldel::db::{revocations, revoke, Cause, Database, Revocation};
 use rusqlite::params;
 
-use crate::processes::child;
-use crate::support::*;
+use crate::tests::processes::child;
+use crate::tests::support::*;
 
 const HELD: u32 = 3;
 
@@ -29,7 +29,7 @@ struct Holds {
 fn holds(dir: &Dir) -> Option<Holds> {
     let (audience, revoked) = revocations(&dir.db()).ok()?;
     let mut db = Database::open(&dir.db()).ok()?;
-    let mark = db.begin().ok()?.mark();
+    let mark = db.begin().ok()?.mark;
     let mut held = |n: u32| {
         let mut tx = db.begin().ok()?;
         // At the mark, so that one not held is refused, not recorded.

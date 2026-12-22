@@ -2,16 +2,16 @@
 
 use std::fs;
 
+use crate::db::{self, fence, revocations, revoke, Cause, Database, Revocation};
+use crate::{decide, Answer};
 use hl_delegation::seen::SeenStore;
 use hl_identity::{Fingerprint, PublicKey};
-use hldel::db::{self, fence, revocations, revoke, Cause, Database, Revocation};
-use hldel::{decide, Answer};
 use rusqlite::params;
 use sha2::{Digest, Sha256};
 
 use crate::conformance::answers_as_the_reference;
 use crate::near::misses;
-use crate::support::*;
+use crate::tests::support::*;
 
 struct PerInsert(Database, #[allow(dead_code)] Dir);
 
@@ -135,7 +135,7 @@ fn the_mark_is_ahead_of_the_clock_or_as_told_and_never_goes_down() {
         assert_eq!((made.mark, made.now), (want, NOW));
         assert_eq!(made.audience, audience());
         let mut db = Database::open(&dir.db()).unwrap();
-        assert_eq!(db.begin().unwrap().mark(), want);
+        assert_eq!(db.begin().unwrap().mark, want);
         assert_eq!(said(&ask(&dir.db(), 1, want, want)), "mark");
         assert_eq!(said(&ask(&dir.db(), 1, want + 1, want)), "allowed");
 
@@ -149,7 +149,7 @@ fn the_mark_is_ahead_of_the_clock_or_as_told_and_never_goes_down() {
             let left = fence(&dir.db(), until, || Ok(now)).unwrap();
             assert_eq!((left.mark, left.now), (want, now));
             assert_eq!(left.audience, audience());
-            assert_eq!(db.begin().unwrap().mark(), want);
+            assert_eq!(db.begin().unwrap().mark, want);
         }
     }
 }
@@ -209,7 +209,7 @@ fn revoking_says_what_was_new_and_keeps_the_first_note() {
     let run = |what: &[_], note, at| revoke(&dir.db(), what, note, || Ok(at));
     let new = |what: &[_], note, at| {
         let (audience, new) = run(what, note, at).unwrap();
-        assert_eq!(audience, crate::support::audience());
+        assert_eq!(audience, crate::tests::support::audience());
         new
     };
     assert_eq!(new(&[grant, key], Some("lost laptop"), 5), [true, true]);
@@ -222,7 +222,7 @@ fn revoking_says_what_was_new_and_keeps_the_first_note() {
     );
 
     let (audience, listed) = revocations(&dir.db()).unwrap();
-    assert_eq!(audience, crate::support::audience());
+    assert_eq!(audience, crate::tests::support::audience());
     let listed: Vec<_> = listed
         .iter()
         .map(|e| (e.what, e.at, e.note.as_deref()))

@@ -4,12 +4,12 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::config::Config;
+use crate::{db, decide, Answer, Error};
 use hl_delegation::grant::Grant;
 use hl_delegation::request::Request;
 use hl_delegation::scope::Action;
 use hl_identity::{AgentKey, Fingerprint, IdentityKey, PublicKey};
-use hldel::config::Config;
-use hldel::{db, decide, Answer, Error};
 use rusqlite::{params, Connection};
 
 pub const NOW: u64 = 1_800_000_000;

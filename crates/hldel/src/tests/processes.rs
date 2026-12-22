@@ -6,17 +6,22 @@ use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use hldel::db;
+use crate::db;
 
 use crate::oracle::gen::Rng;
-use crate::support::*;
+use crate::tests::support::*;
 
 pub struct Helper(Command);
 
 /// A process that will do `what` to the database or directory `path`.
 pub fn child(what: &str, path: &Path) -> Helper {
     let mut command = Command::new(std::env::current_exe().unwrap());
-    command.args(["--exact", "processes::helper", "--ignored", "--nocapture"]);
+    command.args([
+        "--exact",
+        "tests::processes::helper",
+        "--ignored",
+        "--nocapture",
+    ]);
     command.env("WHAT", what).env("AT", path);
     command.stdin(Stdio::piped()).stdout(Stdio::piped());
     Helper(command)
@@ -69,11 +74,11 @@ fn helper() {
             }
         }
         #[cfg(target_os = "linux")]
-        "watch" => crate::traps::watch_opens(&at),
+        "watch" => crate::tests::traps::watch_opens(&at),
         "damage" => {
             let slice = std::env::var("SLICE").unwrap();
             let (first, of) = slice.split_once(' ').unwrap();
-            crate::damage::slice(&at, first.parse().unwrap(), of.parse().unwrap());
+            crate::tests::damage::slice(&at, first.parse().unwrap(), of.parse().unwrap());
         }
         _ => panic!("{what}"),
     }

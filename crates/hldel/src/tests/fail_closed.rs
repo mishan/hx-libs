@@ -5,12 +5,12 @@ use std::io;
 use std::path::Path;
 use std::process::Command;
 
-use hldel::config::Config;
-use hldel::db::{self, fence, revocations, revoke, Database};
-use hldel::{decide, read_payload, read_request};
+use crate::config::Config;
+use crate::db::{self, fence, revocations, revoke, Database};
+use crate::{decide, read_payload, read_request};
 
 use crate::near::audience_misses;
-use crate::support::*;
+use crate::tests::support::*;
 
 type Put = fn(&Path);
 type Change = Box<dyn Fn(&Dir)>;

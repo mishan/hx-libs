@@ -8,6 +8,19 @@ pub mod db;
 mod decide;
 mod files;
 
+// hl-delegation's own tests of a store. They name each other from the root.
+#[cfg(test)]
+#[path = "../../hl-delegation/tests/conformance/mod.rs"]
+mod conformance;
+#[cfg(test)]
+#[path = "../../hl-delegation/tests/near/mod.rs"]
+mod near;
+#[cfg(test)]
+#[path = "../../hl-delegation/tests/oracle/mod.rs"]
+mod oracle;
+#[cfg(test)]
+mod tests;
+
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 

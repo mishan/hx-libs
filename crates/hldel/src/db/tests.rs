@@ -2,34 +2,19 @@
 //! the directory, which no test can see a missing one of without a power cut.
 
 use std::cell::RefCell;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 
 use super::*;
+use crate::tests::support::{Dir, NOW};
 
-const NOW: u64 = 1_800_000_000;
-
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn database(name: &str) -> (Database, Dir) {
-    let dir = format!("hldel-unit-{}-{name}", std::process::id());
-    let dir = Dir(std::env::temp_dir().join(dir));
-    fs::DirBuilder::new().mode(0o700).create(&dir.0).unwrap();
-    let audience = format!("a.{}", Fingerprint([7; 32]));
-    let config = Config::parse(&format!("audience = \"{audience}\"")).unwrap();
-    init(&dir.0.join("db"), &config, None, || Ok(NOW)).unwrap();
-    (Database::open(&dir.0.join("db")).unwrap(), dir)
+fn database() -> (Database, Dir) {
+    let dir = Dir::with_db();
+    (Database::open(&dir.db()).unwrap(), dir)
 }
 
 #[test]
 fn a_pragma_that_does_not_take_is_an_error() {
-    let (db, _dir) = database("pragma");
+    let (db, _dir) = database();
     let get = |name| -> i64 {
         db.conn
             .pragma_query_value(None, name, |r| r.get(0))
@@ -45,8 +30,8 @@ fn a_pragma_that_does_not_take_is_an_error() {
 
 #[test]
 fn only_its_own_users_files_are_private() {
-    let (_db, dir) = database("owner");
-    let file = dir.0.join("db");
+    let (_db, dir) = database();
+    let file = dir.db();
     let uid = fs::metadata(&file).unwrap().uid();
     assert!(private(&file, 0o600, uid).is_ok());
     assert!(private(&file, 0o600, uid ^ 1).is_err());
@@ -68,8 +53,8 @@ fn watched(dir: &File) -> io::Result<()> {
 
 #[test]
 fn the_directory_is_synced_after_every_commit_and_before_any_answer() {
-    let (mut db, dir) = database("sync");
-    DB.set(dir.0.join("db"));
+    let (mut db, dir) = database();
+    DB.set(dir.db());
     db.sync = watched;
     let synced = |what: &str| {
         let ino = fs::metadata(&dir.0).unwrap().ino();
@@ -102,15 +87,15 @@ fn the_directory_is_synced_after_every_commit_and_before_any_answer() {
 
 #[test]
 fn a_revoke_that_fails_partway_revokes_nothing() {
-    let (mut db, dir) = database("full");
+    let (mut db, dir) = database();
     let many: Vec<_> = (0..200).map(|n| Revocation::Grant([n; 32])).collect();
     db.conn.pragma_update(None, "max_page_count", 1).unwrap();
     let full = db.revoke(&many, None, || Ok(NOW)).unwrap_err();
     assert!(full.to_string().contains("full"), "{full}");
-    assert_eq!(revocations(&dir.0.join("db")).unwrap().1, []);
+    assert_eq!(revocations(&dir.db()).unwrap().1, []);
     db.conn.pragma_update(None, "max_page_count", 1000).unwrap();
     assert!(db.revoke(&many, None, || Ok(NOW)).is_ok());
-    assert_eq!(revocations(&dir.0.join("db")).unwrap().1.len(), 200);
+    assert_eq!(revocations(&dir.db()).unwrap().1.len(), 200);
 }
 
 #[test]

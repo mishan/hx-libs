@@ -3,11 +3,11 @@
 use std::fs;
 use std::path::Path;
 
-use hldel::db::{self, fence, revocations, revoke, Database};
+use crate::db::{self, fence, revocations, revoke, Database};
 use rusqlite::Connection;
 
-use crate::processes::child;
-use crate::support::*;
+use crate::tests::processes::child;
+use crate::tests::support::*;
 
 /// What `Database::open` refuses it for.
 fn refused(path: &Path) -> String {
@@ -141,7 +141,7 @@ fn a_database_with_two_names_is_refused() {
 #[test]
 fn a_pipe_of_the_right_mode_is_refused_unopened() {
     let dir = Dir::new();
-    crate::fail_closed::mkfifo(&dir.db());
+    crate::tests::fail_closed::mkfifo(&dir.db());
     chmod(&dir.db(), 0o600).unwrap();
     assert!(refused(&dir.db()).contains("not a regular file"));
 }
