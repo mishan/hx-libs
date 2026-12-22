@@ -25,6 +25,8 @@ pub const PROFILE_MAX_BYTES: usize = 2048;
 /// with several registrars, and a bound on what one card costs to
 /// verify — the size limit alone allowed dozens.
 pub const MAX_ATTESTATIONS: usize = 8;
+/// How many vouches one card may embed (`identity-vouch.md` §4.2).
+pub const MAX_VOUCHES: usize = 8;
 
 /// Every key this version reads. Any other text key is [`Card::extra`].
 const KNOWN: [&str; 11] = [
@@ -222,6 +224,14 @@ impl Card {
             .is_some_and(|p| p.len() > PROFILE_MAX_BYTES)
         {
             return Err(Error::BadField("profile"));
+        }
+        // Each vouch is a signature an unauthenticated caller can make a
+        // server check, so the count is capped (`identity-vouch.md`
+        // §4.2). One that doesn't qualify is ignored by a reader that
+        // implements vouches, not refused (§4.3), so nothing else of
+        // one is checked here.
+        if self.vouches.len() > MAX_VOUCHES {
+            return Err(Error::BadField("vouches"));
         }
         Ok(())
     }
@@ -722,5 +732,23 @@ mod tests {
             .map(|i| format!("https://example.com/{i:030}"))
             .collect();
         assert_eq!(card.sign(&id, vec![]), Err(Error::TooLarge));
+    }
+
+    /// At most eight vouches (`identity-vouch.md` §4.2): refused by the
+    /// builder, and by the parser in a card signed without it.
+    #[test]
+    fn vouches_are_bounded() {
+        let id = IdentityKey::from_seed(&[1u8; 32]);
+        let vouch = map(vec![("v", Some(Value::Uint(1)))]);
+        for (n, want) in [
+            (MAX_VOUCHES, Ok(())),
+            (MAX_VOUCHES + 1, Err(Error::BadField("vouches"))),
+        ] {
+            let mut card = Card::new(&id, "Alice", 10);
+            card.vouches = vec![vouch.clone(); n];
+            assert_eq!(card.sign(&id, vec![]).map(drop), want, "{n}");
+            let bytes = signed::seal(card.unsigned(vec![]), |body| id.sign(DOMAIN, body));
+            assert_eq!(Card::parse(&bytes).map(drop), want, "{n}");
+        }
     }
 }
