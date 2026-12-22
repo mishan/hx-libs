@@ -5,7 +5,7 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::symlink;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use hl_identity::Fingerprint;
 
@@ -23,7 +23,7 @@ fn bytes(bytes: impl Into<Vec<u8>>) -> Put {
     })
 }
 
-fn no_file() -> Vec<(&'static str, Put)> {
+fn no_file(good: Vec<u8>) -> Vec<(&'static str, Put)> {
     let mut all: Vec<(_, Put)> = vec![
         ("missing", Box::new(|_| {})),
         ("a directory", Box::new(|p| fs::create_dir(p).unwrap())),
@@ -39,8 +39,8 @@ fn no_file() -> Vec<(&'static str, Put)> {
         ("not text", bytes([0xff; 40])),
     ];
     if !skipped_for_root("unreadable") {
-        let unreadable = |p: &Path| {
-            bytes(config_text())(p);
+        let unreadable = move |p: &Path| {
+            fs::write(p, &good).unwrap();
             chmod(p, 0).unwrap();
         };
         all.push(("unreadable", Box::new(unreadable)));
@@ -94,7 +94,7 @@ fn flips(whole: &[u8]) -> Vec<(String, Put)> {
 fn a_config_payload_or_database_that_is_no_good_file_decides_nothing() {
     for name in ["config", "payload", "db"] {
         let world = World::new();
-        let mut puts: Vec<_> = no_file();
+        let mut puts = no_file(fs::read(world.at().join(name)).unwrap());
         if name == "payload" {
             // Bytes are bytes: those two are payloads, only not this one.
             puts.retain(|(what, _)| !["empty", "not text"].contains(what));
@@ -219,8 +219,18 @@ fn a_request_not_whole_is_refused_and_one_unreadable_is_an_error() {
 #[test]
 fn an_answer_that_is_not_taken_is_an_error() {
     let world = World::new();
+    let run = |to: &str, request: &[u8]| {
+        let mut shell = Command::new("sh");
+        shell.arg("-c").arg(format!("exec \"$0\" {VERIFY} {to}"));
+        shell.arg(hldel(world.at(), &[]).get_program());
+        shell.current_dir(world.at()).stdin(Stdio::piped());
+        let mut child = shell.stderr(Stdio::piped()).spawn().unwrap();
+        let _ = child.stdin.take().unwrap().write_all(request);
+        child.wait_with_output().unwrap()
+    };
     for (to, code, then) in [
         ("> /dev/null", 0, "replay"),
+        ("1<> out", 0, "replay"),
         ("> /dev/full", 2, "replay"),
         // Not open to write, which std's own stdout takes for written.
         ("1< /dev/null", 2, "replay"),
@@ -229,17 +239,12 @@ fn an_answer_that_is_not_taken_is_an_error() {
         ("<&-", 2, "allowed"),
     ] {
         let request = world.request();
-        let mut shell = hldel(world.at(), &[]);
-        let hldel = shell.get_program().to_owned();
-        shell = Command::new("sh");
-        shell.arg("-c").arg(format!("exec \"$0\" {VERIFY} {to}"));
-        shell.arg(hldel).current_dir(world.at());
-        shell.stdin(std::process::Stdio::piped());
-        let mut child = shell.stderr(std::process::Stdio::piped()).spawn().unwrap();
-        let _ = child.stdin.take().unwrap().write_all(&request);
-        let output = child.wait_with_output().unwrap();
+        let output = run(to, &request);
         assert_eq!(output.status.code(), Some(code), "{to}");
         assert_eq!(output.stderr.is_empty(), code == 0, "{to}");
         assert_eq!(world.ask(&request).said(), then, "{to}");
     }
+    // Why it was refused may go unread; that it was may not.
+    let refused = run("2> /dev/full", b"");
+    assert_eq!(refused.status.code(), Some(1));
 }

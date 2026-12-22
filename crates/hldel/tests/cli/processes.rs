@@ -1,4 +1,5 @@
-use std::io::Write;
+use std::io::{Read, Write};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::support::*;
@@ -29,14 +30,14 @@ fn many_verifies_of_one_request_allow_it_once() {
     }
 }
 
-/// Kills each at a later moment than the last, or on seeing its journal
-/// appear (before the commit) or go (after it).
+/// Kills each some time after it starts, or on seeing its journal appear
+/// (before the commit), its journal go (after it), or its answer.
 #[test]
 fn a_killed_verify_leaves_no_allowed_request_allowable() {
-    let world = World::within(Dir::on_disk());
+    let world = World::within(Dir::within(Path::new(env!("CARGO_TARGET_TMPDIR"))));
     let journal = world.at().join("db-journal");
     let (mut told, mut undone, mut untold, mut unasked) = (0, 0, 0, 0);
-    for round in 0..90 {
+    for round in 0..120 {
         let request = world.request();
         let mut verify = world.verify();
         verify.stdin.take().unwrap().write_all(&request).unwrap();
@@ -46,16 +47,24 @@ fn a_killed_verify_leaves_no_allowed_request_allowable() {
                 assert!(started.elapsed() < Duration::from_secs(20));
             }
         };
-        match round % 3 {
+        let mut out = vec![0; 8];
+        match round % 4 {
             0 => std::thread::sleep(Duration::from_micros(round * 200)),
             1 => until(true),
-            _ => {
+            2 => {
                 until(true);
                 until(false);
             }
+            _ => verify
+                .stdout
+                .as_mut()
+                .unwrap()
+                .read_exact(&mut out)
+                .unwrap(),
         }
         verify.kill().unwrap();
-        let out = verify.wait_with_output().unwrap().stdout;
+        out.retain(|b| *b != 0);
+        out.extend(verify.wait_with_output().unwrap().stdout);
         let allowed = out.starts_with(b"allowed ");
         let hot = std::fs::metadata(&journal).is_ok_and(|m| m.len() > 0);
         let again = world.ask(&request);
@@ -71,5 +80,5 @@ fn a_killed_verify_leaves_no_allowed_request_allowable() {
     println!(
         "{told} told; killed {undone} mid-commit, {untold} before saying so, {unasked} before"
     );
-    assert!(undone > 0 && untold > 0);
+    assert!(told > 0 && undone > 0 && untold > 0);
 }

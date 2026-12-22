@@ -30,6 +30,7 @@ fn from_a_new_key_to_an_allow_and_its_revocation() {
     let request = || did(at, &format!("{REQUEST} {}", audience())).out;
     let early = world.ask(&request());
     assert_eq!(early.text(), "refused step=10 reason=mark\n");
+    assert!(!early.err.is_empty());
     wait_out_the_mark(&world.0);
 
     let first = request();
@@ -90,7 +91,7 @@ fn seconds(time: &str) -> u64 {
 #[test]
 fn a_grant_runs_the_days_it_was_given() {
     let world = World::new();
-    for (days, option) in [(7, ""), (1, " --days 1"), (7, " --days 7")] {
+    for (days, option) in [(7, ""), (1, " --days 1"), (3, " --days 3")] {
         let _ = fs::remove_file(world.at().join("new"));
         let ran = did(world.at(), &(world.grant("new") + option));
         let grant = Grant::parse(&fs::read(world.at().join("new")).unwrap()).unwrap();
@@ -98,6 +99,38 @@ fn a_grant_runs_the_days_it_was_given() {
         assert!(hldel::system_clock().unwrap() - grant.nbf() < 60);
         assert_eq!(seconds(ran.value("expires")), grant.exp());
     }
+}
+
+#[test]
+fn every_value_of_an_option_given_again_counts() {
+    let world = World::new();
+    let line = world.grant("new") + " --aud other.x --scope queue:build.run:beta/*";
+    let line = line.replace("other.x", &audience().replace("builds.", "other."));
+    did(world.at(), &line);
+    let grant = Grant::parse(&fs::read(world.at().join("new")).unwrap()).unwrap();
+    let audiences = [audience(), audience().replace("builds.", "other.")];
+    assert_eq!(grant.aud(), audiences);
+    let scopes: Vec<_> = grant.scopes().iter().map(|s| s.to_string()).collect();
+    assert_eq!(scopes, ["queue:build.run:acme/*", "queue:build.run:beta/*"]);
+
+    let hashes = (1..=2).map(|n| format!("--grant-hash {}", format!("{n:02x}").repeat(32)));
+    let keys = (1..=30).map(|n| format!("--key {}", Fingerprint([n; 32])));
+    let all: Vec<_> = hashes.chain(keys).collect();
+    let ran = did(world.at(), &format!("revoke --db db {}", all.join(" ")));
+    assert_eq!(ran.text().matches(" new\n").count(), 32);
+    let whole = did(world.at(), "revoked --db db").out;
+    assert_eq!(whole.split(|b| *b == b'\n').count(), 33);
+
+    // A disk that takes only the start of the list.
+    let script = format!(
+        "trap '' XFSZ; ulimit -f 1; exec {} revoked --db db > list",
+        env!("CARGO_BIN_EXE_hldel")
+    );
+    let mut shell = Command::new("sh");
+    shell.arg("-c").arg(script).current_dir(world.at());
+    assert_eq!(shell.output().unwrap().status.code(), Some(2));
+    let list = fs::read(world.at().join("list")).unwrap();
+    assert!(!list.is_empty() && list.len() < whole.len());
 }
 
 #[test]
@@ -154,9 +187,21 @@ fn a_file_made_is_whole_and_new_or_not_there() {
         let made = fs::metadata(new).unwrap().permissions().mode();
         assert_eq!(made & 0o777, mode);
         fs::remove_file(new).unwrap();
+        if !skipped_for_root("a directory that can't be synced") {
+            let shut = &world.at().join("shut");
+            fs::create_dir(shut).unwrap();
+            chmod(shut, 0o300).unwrap();
+            let failed = run(world.at(), &line.replace("new", "shut/new"));
+            assert_eq!(failed.code, 2);
+            chmod(shut, 0o700).unwrap();
+            // It only goes if it is empty.
+            fs::remove_dir(shut).unwrap();
+        }
     }
 
     let public = did(world.at(), "keygen-agent new");
+    let another = did(world.at(), "keygen-agent another");
+    assert_ne!(public.value("public"), another.value("public"));
     let text = fs::read_to_string(new).unwrap();
     let digits = text.strip_suffix('\n').unwrap();
     assert!(digits.len() == 64 && !public.text().contains(digits));
@@ -216,8 +261,17 @@ fn a_key_not_the_users_alone_or_not_a_key_signs_nothing_and_is_not_shown() {
         assert!(ran.err.contains("another user"), "{}", ran.err);
     }
 
-    // A good key, named where something else belongs.
-    put(&format!("{seed}\n"), 0o600);
+    let root = format!("[[root]]\nkey = \"{}g\"\nscopes = []\n", &seed[1..]);
+    let text = format!("audience = \"{}\"\n{root}", audience());
+    let verify = VERIFY.replace("config --db", "config2 --db");
+    write_config(&path("config2"), &text);
+    refused("a digit wrong in a config", &verify);
+    write_config(&path("config2"), text.replace("scopes", "scope"));
+    let ran = run(world.at(), &verify);
+    assert!(ran.err.contains("config2: line 4: "), "{}", ran.err);
+
+    // A good key, named where something else belongs, and as large as one may be.
+    put(&format!(" \t{seed}{}", "\n".repeat(62)), 0o600);
     let signed_by_another = request.replace("bad", "agent.key");
     refused(
         "as a grant",
