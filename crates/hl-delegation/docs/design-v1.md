@@ -109,8 +109,8 @@ field type, refused at step 1.
 8. A grant scope covers `action`.
 9. Not revoked: neither the grant hash nor the issuer's or agent's key
    is listed (entries carry no time).
-10. `seen.insert_if_absent(agent, id, time)`: false -> Refused (replay);
-    an error -> Refused. Only after this is the answer Allowed.
+10. `seen.insert_if_absent(agent, id, time, now)`: false -> Refused
+    (replay); an error -> Refused. Only after this is the answer Allowed.
 A failure at any step leaves the seen store unchanged.
 
 ## 5. Inputs that fail closed
@@ -135,10 +135,22 @@ A failure at any step leaves the seen store unchanged.
 A trait; tests use an in-memory one; the CLI's is a file under a lock,
 fsynced before `allowed` is printed. Pruning happens at insert, by the
 verifier's clock: an entry goes once `now > time + 1020` (the 600 s
-window, the 120 s skew, 300 s margin), and the store records the newest
-`now` it pruned at; an insert with `now` below that mark is refused, so
-a clock stepped back can't revive a pruned id. A torn or corrupt seen
-file is refused, never read as empty.
+window, the 120 s skew, 300 s margin; saturating). The store keeps
+`pruned_through`, the newest request `time` of any entry it has removed
+(none at first), which never goes down. An insert, in this order:
+1. finds (agent, id) already held: false;
+2. has `time <= pruned_through`: an error, whatever `now` reads;
+3. works out what goes at `now` and the `pruned_through` that leaves,
+   and has `time` at or below it: an error;
+4. prunes, raises `pruned_through` and records the entry: true.
+
+False and an error change nothing, `pruned_through` included. A replay
+of a pruned request carries its original `time`, so it is refused
+however the clock moves. A valid request's `time` is at least
+`now - 600`, and what was pruned was older than `now - 1020`, so a clock
+stepped back by up to 420 s after a prune refuses no valid request. A
+torn or corrupt seen file is refused, never read as empty.
+
 The CLI reads the payload once, hashes those bytes, and prints the hash
 in its `allowed` line; the caller acts only on bytes with that hash.
 
@@ -182,7 +194,7 @@ in its `allowed` line; the caller acts only on bytes with that hash.
   truncated, one bad line, duplicate root, another audience's seen
   file} refuses every request.
 - I10 Seen edges (slice 4): replay at `time + 600`, at the prune edge,
-  and after the clock steps back past the prune mark is refused.
+  and after the clock steps back past a prune is refused.
 - Fail-first: a written list of mutations (each check removed or
   loosened) and the invariant expected to catch each.
 
