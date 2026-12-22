@@ -115,7 +115,27 @@ pub(crate) fn fresh_seed() -> Zeroizing<[u8; 32]> {
     seed
 }
 
+/// The one domain outside this crate's own that an identity key signs
+/// under, a delegation grant (hl-delegation's `docs/delegation.md`).
+/// Defined here so the domains an identity key can reach are all fixed
+/// by this crate, and hl-delegation shares this spelling.
+pub const DELEGATION_GRANT_DOMAIN: &str = "hl-delegation/grant/v1";
+
 /// Sign `bytes` under `domain` with an Ed25519 key.
+///
+/// The keys' `sign` methods that take a domain are crate-private, so a
+/// caller outside this crate signs only through the objects here, each
+/// under its own domain:
+///
+/// ```compile_fail,E0624
+/// hl_identity::IdentityKey::from_seed(&[1; 32]).sign("any/v1", b"");
+/// ```
+/// ```compile_fail,E0624
+/// hl_identity::DeviceKey::from_seed(&[1; 32]).sign("any/v1", b"");
+/// ```
+/// ```compile_fail,E0624
+/// hl_identity::ServerKey::from_seed(&[1; 32]).sign("any/v1", b"");
+/// ```
 fn sign_domain(key: &SigningKey, domain: &str, bytes: &[u8]) -> [u8; 64] {
     let mut msg = Vec::with_capacity(domain.len() + 1 + bytes.len());
     msg.extend_from_slice(domain.as_bytes());
@@ -188,6 +208,12 @@ impl IdentityKey {
 
     pub(crate) fn sign(&self, domain: &str, bytes: &[u8]) -> [u8; 64] {
         sign_domain(&self.signing, domain, bytes)
+    }
+
+    /// Sign a delegation grant: its map without `sig`, under
+    /// [`DELEGATION_GRANT_DOMAIN`] and no other.
+    pub fn sign_delegation_grant(&self, bytes: &[u8]) -> [u8; 64] {
+        self.sign(DELEGATION_GRANT_DOMAIN, bytes)
     }
 }
 

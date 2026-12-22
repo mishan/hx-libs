@@ -45,7 +45,7 @@ pub mod names;
 pub mod proof;
 pub mod registrar;
 pub mod sealed;
-mod signed;
+pub mod signed;
 pub mod successor;
 
 pub use attestation::Attestation;

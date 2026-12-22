@@ -1,0 +1,215 @@
+# hl-delegation v1: grants, requests and their verification (design)
+
+The plan [delegation.md](delegation.md) is built from, one slice at a
+time; delegation.md is the specification of what has landed.
+
+Driving use: a build queue takes work orders another person's agent
+writes. Each must say who authorized it and fall inside what they were
+allowed to ask for.
+Tier: critical (authorization).
+
+## 1. Parties, keys and roots
+- **Principal**: a person, known by an hl-identity identity key. Signs grants.
+- **Agent**: a program acting for a principal, with its own plain Ed25519
+  key. Signs requests; never grants.
+- **Verifier**: the service about to act. Configured with:
+  - an **audience id**: `<name>.<operator fingerprint>`, the fingerprint
+    as hl-identity displays it (52 Crockford base32 characters), so two
+    deployments never share one. One seen store serves one audience; the
+    seen file records its audience and refuses another. Split stores for
+    one audience are unsupported;
+  - **roots**: entries {principal identity key, scopes}. A key listed
+    twice is a config error. Roots are config: narrowing one takes
+    effect at once.
+- v1 chains are one grant long: a root principal grants its agent
+  directly. Deeper chains are a later `v`.
+- Grants are not bearer tokens: a chain is useless without the agent key.
+- Known tradeoffs (threat model entry in delegation.md): the principal's
+  identity key must be at hand to grant, where hl-identity keeps it for
+  rare lifecycle work. To stop a principal, remove or narrow its root, or
+  revoke its key; revoking a grant by hash doesn't stop its issuer from
+  signing another.
+
+hl-identity gains `IdentityKey::sign_delegation_grant(bytes)`, which
+signs under `hl-delegation/grant/v1` only; no other domain reaches the
+identity key through it (identity keys never sign requests). It also
+makes its signed-map envelope public (`hl_identity::signed::Envelope`:
+`open`, `get`, `keys`, `verify`), so hl-delegation doesn't copy it.
+
+## 2. Objects
+Canonical CBOR maps (hl-identity's codec), `v` = 1, `sig` (bstr 64) over
+the map without `sig`, domain-separated, verified with hl-identity's
+`verify_domain` (strict). A grant or request with **any key not in its
+table is refused**; a new field means a new `v`, which old verifiers
+refuse. Bounds are checked on the raw bytes before decoding.
+
+### 2.1 Grant (`hl-delegation/grant/v1`, at most 4096 bytes)
+| field | type | meaning |
+|---|---|---|
+| `issuer` | bstr 32 | the principal's identity public key |
+| `agent` | bstr 32 | the agent's public key |
+| `aud` | array of 1 to 4 tstr | audience ids (the request's `aud` grammar), sorted by raw UTF-8 bytes, no duplicates |
+| `scopes` | array of 1 to 8 tstr | each a scope, at most 354 bytes; sorted by raw UTF-8 bytes, no duplicates |
+| `nbf`, `exp` | uint | Unix seconds; `nbf < exp`, `exp - nbf <= 604800` (7 days) |
+| `v`, `sig` | | as above |
+A grant whose `agent` equals its `issuer` is refused. A grant is named by
+SHA-256 of its exact bytes, `sig` included.
+
+### 2.2 Request (`hl-delegation/request/v1`, at most 5120 bytes)
+| field | type | meaning |
+|---|---|---|
+| `agent` | bstr 32 | the agent's public key |
+| `aud` | tstr, 1 to 128 bytes of `[A-Za-z0-9.-]` | the verifier's audience id |
+| `action` | tstr | one concrete `service:action:resource`, at most 354 bytes |
+| `body` | bstr 32 | SHA-256 of the payload |
+| `time` | uint | Unix seconds when signed |
+| `id` | bstr 16 | random |
+| `grant` | bstr | the grant's exact bytes |
+| `v`, `sig` | | as above |
+
+## 3. Scopes and actions
+As delegation.md section 3, plus: a literal resource, and the `p` of a
+prefix pattern `p/*`, has no empty segment, no `.` or `..` segment and
+no leading or trailing `/`; `/*` alone (empty `p`) is refused. Both
+`Scope::parse` and `Action::parse` enforce it. The service's **adapter** derives the canonical
+Action from the payload; the request's `action` must equal it.
+
+## 4. Verification
+Vectors pin the step only, not the wording of `why`.
+`verify(request, payload, expected_action, config, revoked, now, seen:
+&mut impl SeenStore) -> Allowed { principal, agent, action, grant_hash }
+| Refused { step, why }`. The first failing check, in this order, is
+reported:
+1. Request: size; canonical form; `v`; no unknown keys; field types;
+   `action` parses as a concrete action; signature by `agent`.
+2. `aud` equals the verifier's; `body == SHA-256(payload)`; `action`
+   equals `expected_action`.
+3. `now - 600 <= time <= now + 120` (saturating arithmetic).
+4. Grant (from `grant`): size; canonical form; `v`; no unknown keys;
+   field types; every scope parses; signature by `issuer`.
+5. `issuer` is a root key; grant `agent` equals request `agent`; the
+   verifier's audience is in the grant's `aud`.
+6. `nbf <= now + 120` and `now < exp` (saturating).
+7. Every grant scope is contained by a scope of that root.
+8. A grant scope covers `action`.
+9. Not revoked: neither the grant hash nor the issuer's or agent's key
+   is listed (entries carry no time).
+10. `seen.insert_if_absent(agent, id, time)`: false -> Refused (replay);
+    an error -> Refused. Only after this is the answer Allowed.
+A failure at any step leaves the seen store unchanged.
+
+## 5. Inputs that fail closed
+- The revocation file: one entry a line, `grant <64 lowercase hex>` or
+  `key <fingerprint>`; `#` comments and blank lines allowed; empty means
+  nothing revoked.
+- The identities file: one fingerprint a line (the operator copies
+  hxd's `revoked_identities` into it), same comment rules.
+- Config, revocation, identities or seen file missing, unreadable,
+  truncated or with any bad line: every request is refused. A duplicate
+  root is a config error.
+- What v1 gives: revocation by these hand-edited lists. A registrar's
+  freeze or rotation doesn't reach the verifier until an operator lists
+  the key, and until then a thief holding the principal's key can mint
+  new grants: the gap is the operator's reaction time, not the grant
+  lifetime. A stolen agent key is stopped by listing the agent key,
+  which also covers any renewal grants signed ahead with later `nbf`.
+
+## 6. Seen store
+A trait; tests use an in-memory one; the CLI's is a file under a lock,
+fsynced before `allowed` is printed. Pruning happens at insert, by the
+verifier's clock: an entry goes once `now > time + 1020` (the 600 s
+window, the 120 s skew, 300 s margin), and the store records the newest
+`now` it pruned at; an insert with `now` below that mark is refused, so
+a clock stepped back can't revive a pruned id. A torn or corrupt seen
+file is refused, never read as empty.
+The CLI reads the payload once, hashes those bytes, and prints the hash
+in its `allowed` line; the caller acts only on bytes with that hash.
+
+## 7. Invariants and generic checks
+- I1 Reference oracle: a reference checker written from this document
+  alone (it may use hl-identity's codec, not hl-delegation's types),
+  deciding containment by enumerating a universe built from the
+  generated scopes: each literal, each `p`, `p` plus a character, a
+  sibling sharing `p`'s first bytes, and nested prefixes drawn from a
+  shared pool. A generator of requests, grants and configs with
+  independent fields; `verify` must agree on every case, with at least
+  20% allowed and 20% refused per run.
+- I2 Per-check refusal: from a request shown Allowed in the same test,
+  each check (listed one by one, about 30) broken alone is refused at
+  its step.
+- I3 Field tamper: change one request field, re-encode, keep its old
+  `sig`; change one grant field, re-encode, keep the grant's old `sig`
+  and re-sign the request with the agent key so the grant's own check is
+  reached: refused for every field. Also an added unknown key, and a
+  valid signature by the wrong key.
+- I4 Confusion: a grant never verifies as a request or as any
+  hl-identity object, and the reverse; `sign_delegation_grant` has no way to
+  sign an hl-identity domain.
+- I5 Monotone: removing a scope from the grant or root, narrowing a
+  root, adding any revocation entry, removing an audience, or moving
+  `now` past `exp` or before `nbf` never turns Refused into Allowed.
+- I6 A refusal changes nothing, and an allow records: the seen store is
+  unchanged after any Refused; after Allowed the entry is there and the
+  same request is refused; a seen-store error is Refused.
+- I7 No hidden order: the answer doesn't depend on the order of roots,
+  a root's scopes, or revocation entries.
+- I9 Fail closed (slice 3): every input file x {missing, unreadable,
+  truncated, one bad line, duplicate root, another audience's seen
+  file} refuses every request.
+- I10 Seen edges (slice 3): replay at `time + 600`, at the prune edge,
+  and after the clock steps back past the prune mark is refused.
+- I8 Replay (slice 3): N separate `hldel verify` processes on one seen
+  file and one request allow exactly one.
+- Fail-first: a written list of mutations (each check removed or
+  loosened) and the invariant expected to catch each.
+
+## 8. CLI `hldel`
+`keygen-agent`, `grant`, `request`, and `verify --aud ID --config FILE
+--revoked FILE --identities FILE --seen FILE --payload FILE --action A
+< request`. Prints `allowed principal=<fp> agent=<fp> action=<a>
+grant=<hex>` (exit 0), `refused step=<n> <why>` (exit 1), or an error
+(exit 2). A caller allows only on exit 0 with an `allowed` line.
+
+## 9. Why no Quint model
+`verify` is a pure function of its parameters plus one atomic insert;
+I1 covers the logic against an independent reference, and I8 the
+concurrency. Revisit for deeper chains, registrar-fed revocation with
+caches, or any stateful caveat.
+
+## 10. Diagrams
+```mermaid
+flowchart LR
+  cfg[(verifier config: audience, roots)] -.-> v([verifier])
+  p([principal, listed as a root]) -->|grant: agent, aud, scopes, 7 days| a([agent])
+  a -->|request: aud, action, payload hash, id, grant| v
+  ad([service adapter]) -->|action derived from the payload| v
+  v -->|insert agent + id| s[(seen store)]
+```
+```mermaid
+sequenceDiagram
+  participant A as agent
+  participant V as verifier
+  participant S as seen store
+  A->>V: request + payload
+  V->>V: 1-3 request, audience, action, time
+  V->>V: 4-8 grant, root, window, containment, covering
+  V->>V: 9 revocation
+  V->>S: insert (agent, id) if absent
+  V-->>A: allowed (principal) or refused (step)
+```
+
+## 11. Slices (each updates delegation.md for what it lands)
+0. hl-identity: `sign_delegation_grant`, and the signed-map envelope
+   made public; tests.
+1. Scope/Action segment rules; Grant sign/parse, unknown-key refusal,
+   bounds, vectors, I3 and I4 for grants.
+2. One PR, two commits: first the reference checker and generator
+   (test-only, written from this document by a builder who hasn't seen
+   the code, reviewed first), then Request and steps 1-8 with I1-I3 and
+   vectors; the reference must fail against a deliberately wrong stub
+   before the real code lands.
+3. Revocation types, SeenStore trait (in-memory), steps 9-10, I5-I7.
+4. `hldel` CLI, file formats, fail-closed loading, file seen store,
+   I8-I10.
+5. (outside this repository) the build queue's adapter with its
+   canonical-form test, and the queue calling `hldel verify`.
