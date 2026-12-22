@@ -385,6 +385,48 @@ mod tests {
         assert_ne!(a.public(), a.public_enc());
     }
 
+    /// A signature has one encoding: `S + L` for `S` is refused, and so
+    /// is an `R` of small order, which only the permissive equation
+    /// accepts.
+    #[test]
+    fn a_signature_verifies_only_in_its_strict_form() {
+        use curve25519_dalek::Scalar;
+        use sha2::{Digest, Sha512};
+        let k = IdentityKey::from_seed(&[7u8; 32]);
+        let sig = k.sign("a", b"msg");
+        assert_eq!(verify_domain(&k.public(), "a", b"msg", &sig), Ok(()));
+
+        const L: [u8; 32] = [
+            0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9,
+            0xde, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
+        ];
+        let mut plus_l = sig;
+        let mut carry = 0u16;
+        for (s, l) in plus_l[32..].iter_mut().zip(L) {
+            let sum = *s as u16 + l as u16 + carry;
+            (*s, carry) = (sum as u8, sum >> 8);
+        }
+
+        // R the neutral element and S = k·a: [S]B = R + [k]A holds.
+        let mut neutral = [0u8; 32];
+        neutral[0] = 0x01;
+        let k_hash = Sha512::new()
+            .chain_update(neutral)
+            .chain_update(k.public())
+            .chain_update(b"a\0msg")
+            .finalize();
+        let s = Scalar::from_bytes_mod_order_wide(&k_hash.into()) * k.signing.to_scalar();
+        let small_r: [u8; 64] = [neutral, s.to_bytes()].concat().try_into().unwrap();
+
+        for (name, sig) in [("S + L", plus_l), ("small-order R", small_r)] {
+            assert_eq!(
+                verify_domain(&k.public(), "a", b"msg", &sig),
+                Err(Error::BadSignature),
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn small_order_keys_cannot_sign_for_everyone() {
         // The neutral element, with R the neutral element and S = 0,
