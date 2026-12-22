@@ -456,7 +456,7 @@ mod props {
             (len(), any::<u8>()).prop_map(|(n, b)| Value::Bytes(vec![b; n])),
             "\\PC{0,12}".prop_map(Value::Text),
             (len(), select(vec!["a", "\u{e9}", "\u{1f600}"]))
-                .prop_map(|(n, c)| Value::Text(c.repeat(n / c.len()))),
+                .prop_map(|(n, c)| Value::Text(c.repeat(n / c.len()) + &"a".repeat(n % c.len()))),
             any::<bool>().prop_map(Value::Bool),
         ]
     }
@@ -696,6 +696,7 @@ mod props {
                 prop_assert_eq!(item_len(short), Err(CborError::Truncated));
             } else {
                 prop_assert_eq!(decode_canonical(&bytes), Err(CborError::TooDeep));
+                prop_assert_eq!(item_len(&bytes), Err(CborError::TooDeep));
             }
         }
 
