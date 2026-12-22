@@ -19,7 +19,7 @@ allowed to ask for.
     audience are unsupported;
   - **roots**: entries {principal identity key, scopes}. A key listed
     twice is a config error. Roots are config: narrowing one takes
-    effect at once.
+    effect for every verify started afterwards.
 - v1 chains are one grant long: a root principal grants its agent
   directly. Deeper chains are a later `v`.
 - Grants are not bearer tokens: a chain is useless without the agent key.
@@ -127,19 +127,47 @@ once, is a file.
   hashes and key fingerprints, with when and an optional note; the seen
   requests and `pruned_through` (section 6); the audience it serves; a
   schema version. `hldel init` creates it, never over a file already
-  there, and nothing else does.
+  there, and nothing else does. Whoever can write it or its directory can
+  allow anything, so both are the verifier's user's alone, 0600 and 0700.
 - **Keys,** one file each: the seed in hex, as `hlid` writes them, created
   0600 and never written over. One that others can read is refused.
 
-A config, database, payload or request that is missing, unreadable,
-damaged, of another audience or of another schema version refuses every
-request. The database is opened without permission to create it, and
-checked (`quick_check`) before each decision.
+A config, database, payload or request that is missing, unreadable, too
+large, damaged, of another audience or of another schema version refuses
+every request.
 
-- Restoring an old copy of the database brings back revoked grants and
-  forgets recent requests, and nothing can detect it. After a restore,
-  revoke again what is missing, and allow nothing until 1020 s after the
-  copy was replaced.
+**Using SQLite without its traps.** Each of these was seen to allow a request
+twice, or to report what was not on disk:
+- The path is resolved to an absolute one before SQLite sees it (it would
+  read `file:c.db?nolock=1` as options), and opened read-write without
+  permission to create. `init` makes the file itself, 0600 and new.
+- `hldel` looks at the database file with `stat` only. Opening and closing
+  it, even to read, drops SQLite's locks. The config, payload and request
+  are read and closed first.
+- It refuses a file that isn't regular or has more than one link: a second
+  name has a journal of its own. A container is given the directory, never
+  the file alone.
+- `journal_mode` must read `delete` and is never converted: a WAL file left
+  behind loses allows. `synchronous` is `EXTRA`. Each pragma is read back,
+  since SQLite accepts an unknown value in silence.
+- SQLite ignores a failure to open the directory for its last sync, so
+  `hldel` opens it before the transaction and syncs it after the commit.
+- Every table has a rowid and a primary key, so each key is stored twice,
+  and an index on `time`; `pruned_through` is stored twice too.
+  `integrity_check`, first thing in the transaction, compares the copies,
+  and the schema's text is compared with the expected. Together they find
+  any one damaged byte that would hide an entry, but not a deliberate edit
+  or an old copy.
+- `time` is 8 bytes, big-endian: SQLite's integers are signed.
+
+**A new or restored database** has forgotten recent requests. So `init`
+sets `pruned_through` to `now + 120`, and after a restore the operator runs
+`hldel fence`, which does the same: every request allowed before is then
+refused for good, and new ones are refused for about two minutes. A
+snapshot rolled back is a restore. `fence` can't bring back revocations made
+since the copy; those must be entered again. The guide says how to copy
+(`.backup`, not `cp`) and to restore (stop every verifier, replace the
+file, delete any `-journal`, `-wal` and `-shm`, revoke, fence).
 - What v1 gives: revocation by an operator's `hldel revoke`. A registrar's
   freeze or rotation doesn't reach the verifier until an operator lists
   the key, and until then a thief holding the principal's key can mint
@@ -184,19 +212,24 @@ when the clock passes that false time. Deleting the store to
 recover is unsafe: requests still in their window can be replayed, as can
 ones signed at the false time once the clock reaches it.
 
-**In SQLite:** one `BEGIN IMMEDIATE` transaction reads the revocations, runs
-`verify` and records the entry, so once `hldel revoke` returns, no later
-allow uses what it revoked. `check` runs first, outside it, so requests
-that fail steps 1-8 never wait for or hold the lock. The journal is a
-rollback journal with `synchronous=EXTRA`: with less, a power cut just
-after a commit can undo it. `allowed` is printed only after the commit
-returns. A verifier waits 5 s for the lock, then refuses. Any database
-error is a refusal.
+**In SQLite.** `check` runs first, outside any transaction, only to turn bad
+requests away without waiting for the lock. Then `BEGIN IMMEDIATE`; the
+clock is read again, once the lock is held; the revocations are loaded;
+and `verify` runs whole with that `now`. The store's value for this
+decision holds the open transaction: `insert_if_absent` commits it, syncs
+the directory and only then returns true, and every other answer rolls
+back, so there is never an `Allowed` that isn't on disk. A verify that
+starts after `hldel revoke` returned can't use what it revoked. SQLite
+waits up to 5 s for the lock, and again to commit; then it is an error,
+nothing is recorded, and the same request may be sent again.
 
-**A limit per agent:** past 1,000 requests still held for one agent, an
-insert is an error and changes nothing. Entries are never evicted to make
-room, which would allow a replay. So one agent's flood is bounded and
-refuses only that agent.
+**A limit per agent.** An insert, in order: held is false; at or before the
+mark is an error; and if 1,000 of the agent's requests would remain after
+pruning, an error that changes nothing. Entries are never evicted to make
+room, which would allow a replay. That allows an agent about one request a
+second. It bounds what the database holds and what `integrity_check` costs
+(under 1 ms a thousand), not the time others wait for the lock: the
+service limits how many verifies run at once for one agent.
 
 The CLI reads the payload once, hashes those bytes, and prints the hash
 in its `allowed` line; the caller acts only on bytes with that hash.
@@ -248,9 +281,11 @@ in its `allowed` line; the caller acts only on bytes with that hash.
   and one request allow exactly one; killed at any point, a verifier
   leaves a database in which a request it allowed is refused.
 - I9 Fail closed (slice 4): every input file x {missing, unreadable,
-  empty, truncated at every length, damaged, not a regular file}, a
+  empty, truncated at every length, damaged, not a regular file (the
+  request, on stdin, may be a pipe)}, a
   duplicate root, and a database of another audience or schema refuse
-  every request, and none is created or changed.
+  every request, and none is created, or changed but for a rolled-back
+  journal.
 - I10 Seen edges (slice 4): replay at `time + 600`, at the prune edge,
   and after the clock steps back past a prune is refused.
 - Fail-first: a written list of mutations (each check removed or
@@ -259,25 +294,40 @@ in its `allowed` line; the caller acts only on bytes with that hash.
 ## 8. CLI `hldel`
 Its own crate, so hl-delegation's users don't build SQLite.
 
-- `hldel keygen-agent PATH`
-- `hldel grant --identity KEY --agent FP|HEX --aud ID... --scope S...
-  [--days N] -o FILE`
+- `hldel keygen-agent PATH`: prints the public key and its fingerprint
+- `hldel grant --identity KEY --agent HEX --aud ID... --scope S...
+  [--days N] -o FILE`: the agent's public key, 7 days unless told less
 - `hldel request --agent KEY --grant FILE --aud ID --action A --payload
   FILE`, to stdout
 - `hldel init --config FILE --db FILE`
 - `hldel verify --config FILE --db FILE --payload FILE --action A
   < request`
 - `hldel revoke --db FILE (--grant HEX | --key FP)... [--note TEXT]`, all or
-  none, and `hldel revoked --db FILE` to list them. Nothing un-revokes in
-  v1: sign a new grant, or use a new key.
+  none; prints the audience and, for each, whether it was new
+- `hldel revoked --db FILE`: reads all, closes the database, then prints
+- `hldel fence --db FILE`
 
-`verify` prints one line on stdout: `allowed principal=<fp> agent=<fp>
-action=<a> grant=<hex> body=<hex>` (exit 0; `body` is the SHA-256 of the
-payload bytes it verified), or `refused step=<n> reason=<word>` (exit 1),
-each word one of a fixed set. An error prints nothing there and exits 2. What
-else there is to say, a file's name or SQLite's message, goes to stderr with
-control characters escaped, and none of it should reach the requester. A
-caller allows only on exit 0 with an `allowed` line.
+An option is given once, but for those marked `...`, which take one value
+each time. An output file is never written over. Nothing un-revokes in v1:
+sign a new grant, or use a new key. To stop a principal for a while, take
+its root out of the config instead.
+
+`verify` prints exactly one line on stdout, or none:
+- `allowed principal=<fp> agent=<fp> grant=<hex> body=<hex> action=<a>`,
+  exit 0. `body` is the SHA-256 of the payload bytes it verified. `action`
+  is last, since an action may itself hold `body=`.
+- `refused step=<n> reason=<word>`, exit 1, for a decision: any step's
+  refusal, a replay, a request at or before the mark, or the agent's limit.
+  The words are a fixed set, one for each `Why` and those three.
+- Nothing, exit 2, for anything that stopped it deciding: a file, SQLite, the
+  schema, the audience, the clock, its arguments.
+
+The line is written whole and flushed, and both are checked before exit 0. If
+that fails after the commit, it exits 2 and the request is spent. What else
+there is to say goes to stderr, each line starting `hldel: ` with control
+characters escaped, and none of it should reach the requester. A caller
+allows only on exit 0 with exactly one whole line that starts `allowed `,
+and acts only on bytes whose hash is `body`.
 
 ## 9. Why no Quint model
 `verify` is a pure function of its parameters plus one atomic insert;
