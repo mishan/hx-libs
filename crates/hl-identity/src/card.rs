@@ -388,6 +388,39 @@ mod tests {
         assert_eq!(Card::parse(&bytes), Err(Error::KeyMismatch));
     }
 
+    /// Inside a card the card's own size bound applies to an
+    /// attestation, not the 1 KiB one it has alone
+    /// (`hotline-ng-identity.md` §3.5).
+    #[test]
+    fn an_attestation_over_its_own_bound_reads_in_a_card() {
+        let id = IdentityKey::from_seed(&[1u8; 32]);
+        let reg = ServerKey::from_seed(&[3u8; 32]);
+        let att = Attestation {
+            identity: id.public(),
+            registrar: "hl.example".into(),
+            registrar_key: reg.public(),
+            handle: "alice".into(),
+            registered: 1,
+            issued: 2,
+            expires: 3,
+            level: None,
+        };
+        let Value::Map(mut entries) = att.unsigned() else {
+            panic!("attestations are maps")
+        };
+        let pad = vec![0; crate::attestation::MAX_BYTES];
+        entries.push((Value::Text("x_pad".into()), Value::Bytes(pad)));
+        let alone = signed::seal(Value::Map(entries), |body| {
+            reg.sign(crate::attestation::DOMAIN, body)
+        });
+        assert_eq!(Attestation::parse(&alone), Err(Error::TooLarge));
+        let embedded = crate::cbor::decode_canonical(&alone).unwrap();
+        let card = Card::new(&id, "Alice", 10)
+            .sign(&id, vec![embedded])
+            .unwrap();
+        assert_eq!(Card::parse(&card).unwrap().attestations, vec![att]);
+    }
+
     /// Alice's attestation, as signed and as a newer registrar might
     /// issue it.
     fn known_and_newer(id: &IdentityKey) -> (Attestation, Value, Value) {

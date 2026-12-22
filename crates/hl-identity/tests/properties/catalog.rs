@@ -963,6 +963,14 @@ fn fixed_draw() -> impl hpke::rand_core::CryptoRng {
     Ikm
 }
 
+/// The catalog's object at `path`.
+pub fn item(path: &str) -> &'static Item {
+    items()
+        .iter()
+        .find(|i| i.path == path)
+        .unwrap_or_else(|| panic!("no object at {path}"))
+}
+
 /// The seed of `keys.{name}` in the identity file.
 pub fn seed(name: &str) -> [u8; 32] {
     unhex32(str_at(&world().identity, &format!("keys.{name}.seed_hex")))
