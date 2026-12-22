@@ -274,21 +274,26 @@ scopes = ["queue:build.run:acme/*"]
 ```
 
 Any other key, a missing one, a root listed twice, or an audience or scope
-that doesn't parse is an error. With no `[[root]]` every request is
-refused.
+that doesn't parse is an error, and so is a config that its group or others
+can write. With no `[[root]]` every request is refused.
 
 The database is one SQLite file on a local disk, 0600, in a directory that
-is 0700, both owned by the user the verifier runs as. It holds the audience
-it serves, `pruned_through`, the requests seen and what is revoked: grants
-by name and keys by fingerprint, each with when and an optional note. Making
-it, or fencing it after a restore, sets `pruned_through` to at least 120 s
-past the clock, so what was allowed before is refused for good. It holds at
-most 1,000 requests of any one agent, and is full for that agent until some
-are due to go.
+is 0700, both owned by the user the verifier runs as. Whoever can write that
+directory's parent can put another in its place, so only that user or root
+should. For a container, mount the directory, never the file: a file mounted
+by itself is refused on Linux.
+
+The database holds the audience it serves, `pruned_through`, the requests
+seen and what is revoked: grants by name and keys by fingerprint, each with
+when and an optional note. Making it, or fencing it after a restore, sets
+`pruned_through` to at least 120 s past the clock, so what was allowed
+before is refused for good. It holds at most 1,000 requests of any one
+agent, and is full for that agent until some are due to go.
 
 A decision runs steps 1 to 8 once without the lock, only to turn bad
 requests away, then takes the lock, reads the clock again, loads what is
-revoked and runs every step. The lock is held until the request is recorded
-and on disk. A file that is missing, damaged, another audience's or open to
-other users is an error, which is not a refusal: nothing was decided.
+revoked and runs every step. The lock is held until the commit; the
+directory is synced after it, before the answer. A file that is missing,
+damaged, another audience's or open to other users is an error, which is not
+a refusal: nothing was decided.
 [The design](design-v1.md) §5 says what is checked, and why.

@@ -12,8 +12,8 @@ hl-delegation = { path = "../hl-delegation" }
 hl-identity = { path = "../hl-identity" }
 # SQLite built in, so every verifier of a database runs the one these tests ran.
 rusqlite = { version = "0.40", default-features = false, features = ["bundled"] }
-# std has no way to ask which user this is.
-rustix = { version = "1", default-features = false, features = ["process", "std"] }
+# What std can't say: which user this is, and what is a mount point.
+rustix = { version = "1", default-features = false, features = ["fs", "process", "std"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
@@ -21,7 +21,3 @@ toml = { version = "1", default-features = false, features = ["parse", "serde", 
 [dev-dependencies]
 # For hl-delegation's reference checker and conformance test, included by path.
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-# inotify, to count how often the database is opened.
-rustix = { version = "1", default-features = false, features = ["fs", "std"] }

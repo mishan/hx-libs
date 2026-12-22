@@ -3,6 +3,8 @@
 //! answers one request from both (`crates/hl-delegation/docs/delegation.md`
 //! §6). Unix only.
 
+#![forbid(unsafe_code)]
+
 pub mod config;
 pub mod db;
 mod decide;

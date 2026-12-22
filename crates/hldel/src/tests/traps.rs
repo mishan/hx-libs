@@ -147,6 +147,52 @@ fn a_pipe_of_the_right_mode_is_refused_unopened() {
 }
 
 #[test]
+fn a_symlink_leads_to_the_one_database() {
+    let (dir, elsewhere) = (Dir::with_db(), Dir::new());
+    let link = elsewhere.0.join("link");
+    std::os::unix::fs::symlink(dir.db(), &link).unwrap();
+    assert_eq!(asked(&link, 1), "allowed");
+    assert_eq!(asked(&dir.db(), 1), "replay");
+}
+
+/// Its journal takes the mount's name, as with two names above. The whole
+/// is shown where this user may make a mount, which some systems forbid;
+/// the check itself, on a mount every Linux has.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_database_mounted_by_itself_is_refused() {
+    let dir = Dir::with_db();
+    let of = |path: &Path| crate::db::not_mounted(path).map_err(|e| e.to_string());
+    assert_eq!(of(&dir.db()), Ok(()));
+    assert!(of(Path::new("/proc"))
+        .unwrap_err()
+        .contains("a mount point"));
+
+    let own = |script: &str| {
+        let mut unshare = std::process::Command::new("unshare");
+        let unshare = unshare.args(["-rm", "sh", "-ec", script, "sh"]);
+        let run = unshare.arg(dir.db()).arg(std::env::current_exe().unwrap());
+        run.env("AT", dir.db())
+            .env("WHAT", "mounted")
+            .output()
+            .unwrap()
+    };
+    if !own("mount --bind \"$1\" \"$1\"").status.success() {
+        eprintln!("SKIPPED: this user may not make a mount");
+        return;
+    }
+    let helper = "exec \"$2\" --exact tests::processes::helper --ignored";
+    assert!(!own(helper).status.success(), "control: not mounted");
+    let out = own(&format!("mount --bind \"$1\" \"$1\"; {helper}"));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(asked(&dir.db(), 1), "replay", "the control's");
+}
+
+#[test]
 fn a_wal_database_is_refused_and_not_converted() {
     let dir = Dir::with_db();
     let mode = |conn: &Connection| -> String {

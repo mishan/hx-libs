@@ -30,6 +30,9 @@ pub enum Answer {
 /// `payload`. `clock` is read twice, since the wait for the database may
 /// be long: once to turn a bad request away without waiting, and again
 /// under the lock, for the decision itself.
+///
+/// Nothing else in the process may open the database file while this runs,
+/// `clock` included: closing it again would drop SQLite's locks.
 pub fn decide(
     config: &Config,
     db: &Path,
@@ -43,6 +46,8 @@ pub fn decide(
     }
     let mut db = Database::open(db)?;
     let mut tx = db.begin()?;
+    // All that decides is read from here on, under the lock: read sooner,
+    // it could miss a revoke, or a file put in this one's place.
     if tx.audience() != config.audience() {
         let what = format!("database is for {}, not the config's", tx.audience());
         return Err(Error(what));

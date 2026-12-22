@@ -203,7 +203,8 @@ fn a_revocation_stops_exactly_what_it_names() {
 #[test]
 fn revoking_says_what_was_new_and_keeps_the_first_note() {
     let dir = Dir::with_db();
-    let [a, b] = misses([5; 32]);
+    // The later is the lesser, by hash and by clock.
+    let [b, a] = misses([5; 32]);
     let [grant, key] = [Revocation::Grant(a), Revocation::Key(Fingerprint(a))];
     let near = Revocation::Grant(b);
     let run = |what: &[_], note, at| revoke(&dir.db(), what, note, || Ok(at));
@@ -217,7 +218,7 @@ fn revoking_says_what_was_new_and_keeps_the_first_note() {
     assert_eq!(run(&[near], Some("two\nlines"), 6).ok(), None);
     assert_eq!(dir.snapshot(), before);
     assert_eq!(
-        new(&[grant, near, near, key], Some("again"), 7),
+        new(&[grant, near, near, key], Some("again"), 3),
         [false, true, false, false]
     );
 
@@ -230,7 +231,7 @@ fn revoking_says_what_was_new_and_keeps_the_first_note() {
     let first = Some("lost laptop");
     assert_eq!(
         listed,
-        [(grant, 5, first), (key, 5, first), (near, 7, Some("again"))]
+        [(grant, 5, first), (key, 5, first), (near, 3, Some("again"))]
     );
     assert!(!locked(&dir.db()));
 }

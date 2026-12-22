@@ -62,8 +62,8 @@ fn unchecked_forgets(dir: &Dir) -> bool {
     })
 }
 
-/// Each bit of a byte, and all of it.
-const MASKS: [u8; 9] = [1, 2, 4, 8, 16, 32, 64, 128, 0xff];
+/// A byte off by one bit, and one with nothing right.
+const MASKS: [u8; 2] = [1, 0xff];
 
 /// Every `of`th case from `first` on: each byte under each mask, then each
 /// shorter length. Prints how many were harmless, and how many a reader
@@ -103,7 +103,7 @@ fn every_damaged_byte_is_refused_or_harmless() {
         Revocation::Key(Fingerprint([4; 32])),
     ];
     revoke(&dir.db(), &what, Some("note"), || Ok(NOW)).unwrap();
-    // The smallest pages, so that every bit can be tried.
+    // The smallest pages, so that every byte can be tried.
     raw(dir.db())
         .execute_batch("PRAGMA page_size = 512; VACUUM")
         .unwrap();

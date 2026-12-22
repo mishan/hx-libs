@@ -121,8 +121,9 @@ once, is a file.
 - **The config,** TOML: `audience`, and `[[root]]` entries with `key` (hex)
   and `scopes`. Unknown keys, a duplicate root, a scope or audience that
   doesn't parse, and an empty file are errors. A person writes it and
-  programs only read it. Cut short, it either fails to parse or names fewer
-  roots, so it can only allow less.
+  programs only read it, and one that its group or others can write is
+  refused. Cut short, it either fails to parse or names fewer roots, so it
+  can only allow less.
 - **The database,** SQLite, one file on a local disk: the revoked grant
   hashes and key fingerprints, with when and an optional note; the seen
   requests and `pruned_through` (section 6); the audience it serves; a
@@ -148,15 +149,21 @@ twice, or to report what was not on disk:
   it, even to read, drops SQLite's locks. The config, payload and request
   are read and closed first.
 - It refuses a file that isn't regular or has more than one link: a second
-  name has a journal of its own. A container is given the directory, never
-  the file alone.
+  name has a journal of its own. So has a file mounted by itself, which on
+  Linux it refuses: a container is given the directory, never the file.
 - `journal_mode` must read `delete` and is never converted: a WAL file left
   behind loses allows. `synchronous` is `EXTRA`. Each pragma is read back,
   since SQLite accepts an unknown value in silence.
 - SQLite ignores a failure to open the directory for its last sync, so
   `hldel` opens it before the transaction and syncs it after the commit;
   `revoke` and `fence` do so even when they changed nothing, since an
-  earlier run may have died between the two.
+  earlier run may have died between the two, and `revoked` before it lists.
+- After a commit it compares the path's file with the one it opened, in case
+  that was replaced meanwhile.
+- One limit is known. SQLite also ignores a failure to sync the directory
+  when it creates the journal. If that fails, the power is then cut during a
+  prune, and the clock is later stepped back, expired entries could be gone
+  without the mark to cover them.
 - Every table has a rowid and a primary key, so each key is stored twice,
   and an index on `time`; `pruned_through` and the audience are stored
   twice too, and a missing one is an error, not "none".
@@ -181,10 +188,11 @@ print the clock and the mark in UTC, and the guide says:
   audience id, which no old request or grant names, with a new database.
 - A snapshot rolled back is a restore. `fence` can't bring back revocations
   made since the copy; enter those again.
-- Copy with `.backup`, not `cp`. Restore with every verifier stopped: replace
-  the file, delete any `-journal`, `-wal` and `-shm`, revoke, fence.
-- An `init` that was killed leaves a file `verify` refuses: delete it and run
-  `init` again.
+- Copy with `.backup`, not `cp`, and `chmod 600` the copy. Restore with every
+  `hldel` command stopped, not only verifiers: replace the file, delete any
+  `-journal`, `-wal` and `-shm`, revoke, fence.
+- An `init` that failed or was killed can leave a file `verify` refuses:
+  delete it and run `init` again.
 - What v1 gives: revocation by an operator's `hldel revoke`. A registrar's
   freeze or rotation doesn't reach the verifier until an operator lists
   the key, and until then a thief holding the principal's key can mint

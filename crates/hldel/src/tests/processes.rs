@@ -75,6 +75,11 @@ fn helper() {
         }
         #[cfg(target_os = "linux")]
         "watch" => crate::tests::traps::watch_opens(&at),
+        #[cfg(target_os = "linux")]
+        "mounted" => {
+            let refused = ask(&at, 1, NOW, NOW).unwrap_err().to_string();
+            assert!(refused.contains("a mount point"), "{refused}");
+        }
         "damage" => {
             let slice = std::env::var("SLICE").unwrap();
             let (first, of) = slice.split_once(' ').unwrap();

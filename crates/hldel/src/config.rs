@@ -1,5 +1,6 @@
 //! The verifier's config: TOML that a person writes and programs only read.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use hl_delegation::check;
@@ -34,7 +35,12 @@ pub struct Config {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Config, Error> {
-        let bytes = files::read(path, MAX_BYTES)?;
+        let file = files::open(path)?;
+        if file.metadata().during(path.display())?.mode() & 0o022 != 0 {
+            let what = "others than its owner can write it";
+            return Err(Error(format!("{}: {what}", path.display())));
+        }
+        let bytes = files::read(file, path, MAX_BYTES)?;
         let text = std::str::from_utf8(&bytes).during(path.display())?;
         Config::parse(text).during(path.display())
     }

@@ -82,6 +82,15 @@ impl Drop for Dir {
     }
 }
 
+/// Root reads and owns everything, so what refuses others can't be shown.
+pub fn skipped_for_root(what: &str) -> bool {
+    let root = rustix::process::geteuid().is_root();
+    if root {
+        eprintln!("SKIPPED, running as root: {what}");
+    }
+    root
+}
+
 pub fn chmod(path: &Path, mode: u32) -> std::io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
 }
@@ -101,6 +110,11 @@ pub fn audience() -> String {
 pub fn root(key: &PublicKey, scopes: &str) -> String {
     let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
     format!("[[root]]\nkey = \"{hex}\"\nscopes = [{scopes}]\n")
+}
+
+pub fn write_config(path: &Path, text: impl AsRef<[u8]>) {
+    fs::write(path, text).unwrap();
+    chmod(path, 0o644).unwrap();
 }
 
 pub fn config_text() -> String {

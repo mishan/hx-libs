@@ -6,9 +6,9 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
 
+use hl_delegation::check::SKEW;
 use hl_delegation::seen::{SeenStore, HELD_FOR};
 use hl_delegation::verify;
 use hl_identity::{Fingerprint, PublicKey};
@@ -44,8 +44,8 @@ CREATE TABLE revoked (
 ) STRICT;
 ";
 
-/// How far ahead of the verifier's clock a request's `time` may be, seconds.
-const SKEW: u64 = 120;
+/// How long to wait for the lock, and again to commit.
+const WAIT_MS: i64 = 5000;
 /// How many requests may be held for one agent.
 const AGENT_LIMIT: i64 = 1000;
 const NOTE_MAX_BYTES: usize = 200;
@@ -90,7 +90,38 @@ impl From<rusqlite::Error> for Error {
     }
 }
 
-type Sync = fn(&File) -> io::Result<()>;
+type SyncDir = fn(&File) -> io::Result<()>;
+
+/// Where an open database is.
+struct Place {
+    path: PathBuf,
+    /// The file's device and inode.
+    file: (u64, u64),
+    dir: File,
+    sync: SyncDir,
+}
+
+impl Place {
+    /// Commits, then syncs the directory: SQLite's own sync of it, which
+    /// makes the journal's removal last, is skipped in silence if it can't
+    /// open it. Until then a power cut could bring the journal back, and
+    /// with it the state before this commit or an earlier one.
+    fn commit(&self, tx: rusqlite::Transaction) -> Result<(), Error> {
+        tx.commit()?;
+        self.sync()?;
+        // A file put in its place meanwhile doesn't hold what was written.
+        let now = fs::symlink_metadata(&self.path).during(self.path.display())?;
+        if (now.dev(), now.ino()) != self.file {
+            let what = "replaced while it was open";
+            return Err(Error(format!("{}: {what}", self.path.display())));
+        }
+        Ok(())
+    }
+
+    fn sync(&self) -> Result<(), Error> {
+        (self.sync)(&self.dir).during("syncing the database's directory")
+    }
+}
 
 /// An open database whose place, owner, modes and pragmas are as they
 /// must be. What it holds is checked by [`Database::begin`].
@@ -102,8 +133,7 @@ type Sync = fn(&File) -> io::Result<()>;
 /// ```
 pub(crate) struct Database {
     conn: Connection,
-    dir: File,
-    sync: Sync,
+    place: Place,
 }
 
 /// Refuses what is not `uid`'s alone. The file is never opened to look at
@@ -118,6 +148,30 @@ fn private(path: &Path, mode: u32, uid: u32) -> Result<fs::Metadata, Error> {
         return wrong(format!("mode {:o}, not {mode:o}", meta.mode() & 0o777));
     }
     Ok(meta)
+}
+
+/// A file mounted by itself keeps its journal under the mount's name, where
+/// a verifier using the file by another name never looks.
+#[cfg(target_os = "linux")]
+pub(crate) fn not_mounted(path: &Path) -> Result<(), Error> {
+    use rustix::fs::{statx, AtFlags, StatxAttributes, StatxFlags, CWD};
+    let stat = statx(CWD, path, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::empty());
+    let stat = stat.during(path.display())?;
+    let what = match StatxAttributes::MOUNT_ROOT {
+        root if !stat.stx_attributes_mask.contains(root) => "can't tell if it is a mount point",
+        root if stat.stx_attributes.contains(root) => "a mount point: mount its directory instead",
+        _ => return Ok(()),
+    };
+    Err(Error(format!("{}: {what}", path.display())))
+}
+
+/// Only read, never set: converting a WAL database would hide a lost WAL.
+fn journal_is_deleted(conn: &Connection) -> Result<(), Error> {
+    let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
+    match mode.as_str() {
+        "delete" => Ok(()),
+        _ => Err(Error(format!("journal_mode is {mode}, not delete"))),
+    }
 }
 
 /// Sets a pragma and reads it back: SQLite takes a value it doesn't know
@@ -140,6 +194,8 @@ impl Database {
             let what = "not a regular file with one name";
             return Err(Error(format!("{}: {what}", path.display())));
         }
+        #[cfg(target_os = "linux")]
+        not_mounted(path)?;
         let dir = path.parent().ok_or_else(|| Error::new("no directory"))?;
         private(dir, 0o700, uid)?;
         // Opened now, since an allow must not find out later that it can't.
@@ -147,20 +203,20 @@ impl Database {
 
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(path, flags)?;
-        conn.busy_timeout(Duration::from_secs(5))?;
-        // Only read: converting a WAL database would hide a lost WAL file.
-        let journal: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
-        if journal != "delete" {
-            return Err(Error(format!("journal_mode is {journal}, not delete")));
-        }
+        pragma(&conn, "busy_timeout", WAIT_MS)?;
+        journal_is_deleted(&conn)?;
         const EXTRA: i64 = 3;
         pragma(&conn, "synchronous", EXTRA)?;
         // Matters on macOS only, whose fsync leaves data in the drive's cache.
         pragma(&conn, "fullfsync", 1)?;
         Ok(Database {
             conn,
-            dir,
-            sync: File::sync_all,
+            place: Place {
+                path: path.clone(),
+                file: (meta.dev(), meta.ino()),
+                dir,
+                sync: File::sync_all,
+            },
         })
     }
 
@@ -170,6 +226,8 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Again: another program may have switched it before the lock.
+        journal_is_deleted(&tx)?;
         let ok: String = tx.pragma_query_value(None, "integrity_check", |r| r.get(0))?;
         if ok != "ok" {
             return Err(Error(format!("database is damaged: {ok}")));
@@ -195,8 +253,7 @@ impl Database {
             audience: audience.clone(),
             mark: u64::from_be_bytes(*mark),
             tx: Some(tx),
-            dir: &self.dir,
-            sync: self.sync,
+            place: &self.place,
             cause: None,
         })
     }
@@ -215,8 +272,7 @@ fn schema(conn: &Connection) -> Result<Vec<[String; 4]>, Error> {
 pub(crate) struct Transaction<'a> {
     /// None once an insert has used it.
     tx: Option<rusqlite::Transaction<'a>>,
-    dir: &'a File,
-    sync: Sync,
+    place: &'a Place,
     audience: String,
     /// No request signed at or before this can be recorded.
     pub(crate) mark: u64,
@@ -288,22 +344,13 @@ impl<'a> Transaction<'a> {
             "INSERT INTO seen (agent, id, time) VALUES (?1, ?2, ?3)",
             params![agent, id, time.to_be_bytes()],
         )?;
-        commit(tx, self.dir, self.sync)?;
+        self.place.commit(tx)?;
         Ok(true)
     }
 }
 
 fn spent() -> Error {
     Error::new("this transaction has been used")
-}
-
-/// Commits, then syncs the directory: SQLite's own sync of it, which makes
-/// the journal's removal last, is skipped in silence if it can't open it.
-/// Until then a power cut could bring the journal back, and with it the
-/// state before this commit or an earlier one.
-fn commit(tx: rusqlite::Transaction, dir: &File, sync: Sync) -> Result<(), Error> {
-    tx.commit()?;
-    sync(dir).during("syncing the database's directory")
 }
 
 fn set_mark(tx: &Connection, mark: u64) -> Result<(), Error> {
@@ -359,13 +406,23 @@ fn fenced(now: u64, until: Option<u64>) -> u64 {
     now.saturating_add(SKEW).max(until.unwrap_or(0))
 }
 
-/// Makes the database, never over a file already there. Killed partway, it
-/// leaves one that is refused.
+/// Makes the database, never over a file already there. If it fails or is
+/// killed partway, it may leave one that is refused.
 pub fn init(
     path: &Path,
     config: &Config,
     until: Option<u64>,
     clock: impl FnOnce() -> Result<u64, Error>,
+) -> Result<Fence, Error> {
+    init_syncing(path, config, until, clock, File::sync_all)
+}
+
+fn init_syncing(
+    path: &Path,
+    config: &Config,
+    until: Option<u64>,
+    clock: impl FnOnce() -> Result<u64, Error>,
+    sync: SyncDir,
 ) -> Result<Fence, Error> {
     let parent = match path.parent() {
         Some(p) if p != Path::new("") => p,
@@ -378,6 +435,7 @@ pub fn init(
     new.open(path).during(path.display())?;
 
     let mut db = Database::open(path)?;
+    db.place.sync = sync;
     let tx = db
         .conn
         .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -389,7 +447,7 @@ pub fn init(
         "INSERT INTO state (audience, pruned_through) VALUES (?1, ?2)",
         params![config.audience(), mark.to_be_bytes()],
     )?;
-    commit(tx, &db.dir, db.sync)?;
+    db.place.commit(tx)?;
     Ok(Fence {
         audience: config.audience().to_owned(),
         now,
@@ -419,16 +477,23 @@ pub fn revoke(
     Database::open(path)?.revoke(what, note, clock)
 }
 
-/// The database's audience and what is revoked, oldest first. The database
-/// is closed by the time this returns, so a slow reader of the list holds
-/// up no verifier.
+/// The database's audience and what is revoked, in the order it was. All of
+/// it is on disk, and the database is closed, by the time this returns, so a
+/// slow reader of the list holds up no verifier.
 pub fn revocations(path: &Path) -> Result<(String, Vec<Entry>), Error> {
-    let mut db = Database::open(path)?;
-    let tx = db.begin()?;
-    Ok((tx.audience().to_owned(), tx.revoked()?))
+    Database::open(path)?.revocations()
 }
 
 impl Database {
+    fn revocations(&mut self) -> Result<(String, Vec<Entry>), Error> {
+        let t = self.begin()?;
+        let listed = (t.audience().to_owned(), t.revoked()?);
+        drop(t);
+        // The revoke that wrote one may have died before its own sync.
+        self.place.sync()?;
+        Ok(listed)
+    }
+
     fn fence(
         &mut self,
         until: Option<u64>,
@@ -439,7 +504,7 @@ impl Database {
         let mark = fenced(now, until).max(t.mark);
         let tx = t.take()?;
         set_mark(&tx, mark)?;
-        commit(tx, t.dir, t.sync)?;
+        t.place.commit(tx)?;
         Ok(Fence {
             audience: t.audience,
             now,
@@ -470,7 +535,7 @@ impl Database {
                        ON CONFLICT (kind, hash) DO NOTHING";
             new.push(tx.execute(sql, params![kind, hash, at, note])? == 1);
         }
-        commit(tx, t.dir, t.sync)?;
+        t.place.commit(tx)?;
         Ok((t.audience, new))
     }
 }

@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::config::Config;
 use crate::db::{self, fence, revocations, revoke, Database};
@@ -41,6 +42,9 @@ fn sql(text: &'static str) -> Change {
 fn a_database_that_is_not_as_made_is_refused_and_left_alone() {
     let mut cases: Vec<(String, Change)> = vec![];
     for (name, put) in NOT_A_FILE {
+        if name == "unreadable" && skipped_for_root(name) {
+            continue;
+        }
         let change = move |dir: &Dir| {
             fs::remove_file(dir.db()).unwrap();
             put(&dir.db());
@@ -127,7 +131,7 @@ fn a_database_of_another_audience_decides_nothing() {
 
 #[test]
 fn another_users_database_is_refused() {
-    if rustix::process::geteuid().is_root() {
+    if skipped_for_root("another user's database") {
         return;
     }
     let refused = Database::open(Path::new("/etc/passwd")).err().unwrap();
@@ -197,15 +201,24 @@ fn a_clock_that_fails_is_an_error_and_records_nothing() {
 fn a_config_or_payload_that_is_no_readable_file_is_an_error() {
     let dir = Dir::new();
     let path = dir.0.join("file");
-    fs::write(&path, config_text()).unwrap();
+    write_config(&path, config_text());
     assert!(Config::load(&path).is_ok());
     assert_eq!(read_payload(&path).unwrap(), config_text().as_bytes());
     for (name, put) in NOT_A_FILE {
+        if name == "unreadable" && skipped_for_root(name) {
+            continue;
+        }
         let _ = fs::remove_file(&path);
         put(&path);
-        assert!(Config::load(&path).is_err(), "{name}");
-        assert!(read_payload(&path).is_err(), "{name}");
-        let _ = fs::remove_dir(&path);
+        // On a thread, since a pipe opened the plain way waits for ever.
+        let (tell, told) = std::sync::mpsc::channel();
+        let path = path.clone();
+        std::thread::spawn(move || {
+            let _ = tell.send((Config::load(&path).is_err(), read_payload(&path).is_err()));
+        });
+        let refused = told.recv_timeout(Duration::from_secs(10));
+        assert_eq!(refused, Ok((true, true)), "{name}");
+        let _ = fs::remove_dir(dir.0.join("file"));
     }
 
     let _ = fs::remove_file(&path);
@@ -216,12 +229,22 @@ fn a_config_or_payload_that_is_no_readable_file_is_an_error() {
     assert!(read_payload(&path).is_err());
 
     let padded = |len: usize| config_text() + &"#".repeat(len - config_text().len());
-    fs::write(&path, padded(1 << 20)).unwrap();
+    write_config(&path, padded(1 << 20));
     assert!(Config::load(&path).is_ok());
-    fs::write(&path, padded((1 << 20) + 1)).unwrap();
+    write_config(&path, padded((1 << 20) + 1));
     assert!(Config::load(&path).is_err());
-    fs::write(&path, [config_text().as_bytes(), b"#\xff"].concat()).unwrap();
+    write_config(&path, [config_text().as_bytes(), b"#\xff"].concat());
     assert!(Config::load(&path).is_err());
+
+    write_config(&path, config_text());
+    for bit in 0..9 {
+        chmod(&path, 0o444 ^ 1 << bit).unwrap();
+        let shared = bit == 1 || bit == 4;
+        // The owner's own bit to read is the one that load needs.
+        if bit != 8 {
+            assert_eq!(Config::load(&path).is_err(), shared, "bit {bit}");
+        }
+    }
 }
 
 #[test]
@@ -242,6 +265,14 @@ fn any_request_that_can_be_read_gets_a_decision() {
     for bytes in [&[][..], &whole[1..], &whole[..whole.len() - 1], &[0; 6000]] {
         assert_eq!(ask(bytes), "request");
     }
+    // Turned away with no database to ask.
+    let nowhere = Path::new("/none/db");
+    let ask_nowhere = |time| said(&crate::tests::support::ask(nowhere, 1, time, NOW));
+    assert_eq!(
+        [ask_nowhere(NOW - 601), ask_nowhere(NOW)],
+        ["time", "error"]
+    );
+
     let mut long = whole.clone();
     long.resize(5121, 0);
     assert_eq!(
@@ -258,6 +289,19 @@ fn any_request_that_can_be_read_gets_a_decision() {
         }
     }
     assert!(read_request(Broken).is_err());
+}
+
+#[test]
+fn the_clock_is_the_systems() {
+    let unix = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    let before = unix();
+    let now = crate::system_clock().unwrap();
+    assert!((before..=unix()).contains(&now));
 }
 
 #[test]
