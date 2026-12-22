@@ -1,9 +1,9 @@
 //! Grants (`docs/delegation.md` §2.1): a principal's signed word that an
 //! agent may act within some scopes, for some audiences, for a while.
 //!
-//! [`Grant::sign`] and [`Grant::parse`] refuse the same terms. They share
-//! the checks of a field's value but each calls them itself, so the tests
-//! check each one's refusals apart from the other's.
+//! [`Grant::sign`] and [`Grant::parse`] refuse the same terms. Each calls
+//! the shared field checks itself, so a check missing from one of them
+//! shows up in that one's tests.
 
 use std::fmt;
 
@@ -15,9 +15,9 @@ use sha2::{Digest, Sha256};
 use crate::scope::{Scope, ScopeError};
 
 /// Checked on the raw bytes, before decoding.
-pub const GRANT_MAX_BYTES: usize = 4096;
+pub(crate) const GRANT_MAX_BYTES: usize = 4096;
 /// The longest a grant may run, `exp - nbf`: seven days.
-pub const GRANT_MAX_LIFETIME: u64 = 604_800;
+pub(crate) const GRANT_MAX_LIFETIME: u64 = 604_800;
 
 const AUD_MAX_ENTRIES: usize = 4;
 const AUD_MAX_BYTES: usize = 128;
@@ -46,7 +46,7 @@ pub enum GrantError {
     Order(&'static str),
     /// `nbf` not before `exp`.
     Window,
-    /// `exp - nbf` over [`GRANT_MAX_LIFETIME`].
+    /// `exp - nbf` over seven days.
     Lifetime,
     /// `agent` equal to `issuer`.
     SelfGrant,

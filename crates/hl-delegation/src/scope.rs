@@ -86,9 +86,7 @@ fn action_ok(s: &str) -> bool {
 }
 
 /// Printable ASCII without space or `*`, in `/`-separated segments none
-/// of which is empty, `.` or `..`: so no leading, trailing or doubled `/`.
-/// Otherwise `acme/*` would cover `acme/../x` by its bytes while a service
-/// that resolves paths acts on `x`.
+/// of which is empty, `.` or `..` (`docs/delegation.md` §3.1 says why).
 fn resource_ok(s: &str) -> bool {
     s.len() <= RESOURCE_MAX
         && s.bytes().all(|b| (0x21..=0x7e).contains(&b) && b != b'*')

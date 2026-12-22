@@ -89,7 +89,9 @@ reported:
 4. Grant (from `grant`): size; canonical form; `v`; no unknown keys;
    field types; every scope parses; each field's bounds and order as in
    2.1, `nbf < exp` and `exp - nbf <= 604800` among them; `agent` is not
-   `issuer`; signature by `issuer`.
+   `issuer`; signature by `issuer`. delegation.md §2.1 orders these more
+   finely (`sig`'s shape before unknown keys, scopes parsed before the
+   types of `nbf` and `exp`) without changing what is refused.
 5. `issuer` is a root key; grant `agent` equals request `agent`; the
    verifier's audience is in the grant's `aud`.
 6. `nbf <= now + 120` and `now < exp` (saturating).

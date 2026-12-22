@@ -10,7 +10,7 @@ use common::{agent, issuer, Terms};
 use hl_delegation::grant::Grant;
 use proptest::collection::vec;
 use proptest::prelude::*;
-use proptest::test_runner::{Config, TestRunner};
+use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 
 /// Scopes and whether the grammar admits them, judged by hand.
 fn scope_pool() -> Vec<(String, bool)> {
@@ -123,7 +123,10 @@ fn sign_and_parse_decide_as_the_spec_does() {
     let pool = scope_pool();
     let accepted = Cell::new(0u32);
     let cases = 512;
-    let mut runner = TestRunner::new(Config::with_cases(cases));
+    // A fixed seed, so the share accepted and every case checked are the
+    // same on every run.
+    let rng = TestRng::deterministic_rng(RngAlgorithm::ChaCha);
+    let mut runner = TestRunner::new_with_rng(Config::with_cases(cases), rng);
     runner
         .run(&terms(), |t| {
             let want = accepts(&t, &pool);

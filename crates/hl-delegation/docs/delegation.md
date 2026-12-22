@@ -37,7 +37,10 @@ most 4096 bytes.
 `aud` and `scopes` are sorted by their raw UTF-8 bytes, not by CBOR's
 length-first order, with no entry twice. A scope's grammar bounds it to
 354 bytes (32 + 1 + 64 + 1 + 256), so no separate bound is checked. A
-grant whose `agent` equals its `issuer` is refused.
+grant whose `agent` equals its `issuer` is refused. `agent` is checked
+only as 32 bytes here, not as a valid key: a request must be verified
+(`verify_domain`) under exactly its own `agent` bytes, and those same
+bytes compared with the grant's.
 
 A grant is refused for the first check it fails, in this order: size;
 canonical form, `v` and the shape of `sig`; unknown keys; each field in

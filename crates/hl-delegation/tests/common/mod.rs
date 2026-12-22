@@ -59,7 +59,7 @@ impl Terms {
     pub fn base() -> Terms {
         Terms {
             agent: agent(),
-            aud: strings(&["builds.a1", "review.b2"]),
+            aud: strings(&["builds-x.a1", "review.b2"]),
             scopes: strings(&["github:pr.open:acme/*", "queue:build.run:acme/app"]),
             nbf: 1_800_000_000,
             exp: 1_800_086_400,
@@ -414,8 +414,44 @@ pub fn precedence() -> Vec<(&'static str, Vec<u8>, GrantError)> {
         &issuer(),
         with(v2, text("pad"), Some(Value::Bytes(vec![0; 4096]))),
     );
+    let aud = |a: &[&str]| {
+        Terms {
+            aud: strings(a),
+            ..Terms::base()
+        }
+        .seal()
+    };
+    let scopes = |s: &[&str]| {
+        Terms {
+            scopes: strings(s),
+            ..Terms::base()
+        }
+        .seal()
+    };
+    let nine_bad: Vec<String> = (1..=9).map(|i| format!("s:a:r{i}/")).collect();
+    let nine_bad: Vec<&str> = nine_bad.iter().map(String::as_str).collect();
     vec![
         ("size before v", oversize_v2, GrantError::TooLarge),
+        (
+            "aud count before entries",
+            aud(&["a_", "b", "c", "d", "e"]),
+            GrantError::Count("aud"),
+        ),
+        (
+            "aud entries before order",
+            aud(&["b", "a_"]),
+            GrantError::Audience,
+        ),
+        (
+            "scopes count before entries",
+            scopes(&nine_bad),
+            GrantError::Count("scopes"),
+        ),
+        (
+            "scope entries before order",
+            scopes(&["s:b:r", "bad"]),
+            GrantError::Scope(ScopeError::Shape),
+        ),
         (
             "v before unknown key",
             two(
