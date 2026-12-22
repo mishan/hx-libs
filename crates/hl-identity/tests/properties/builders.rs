@@ -54,11 +54,13 @@ fn shown_name(max: usize) -> impl Strategy<Value = String> {
 }
 
 /// A host as `canonical_host` writes one: lowercase labels, and a port
-/// unless it is 443.
+/// unless it is 80 or 443.
 fn host() -> impl Strategy<Value = String> {
     (
         "[a-wyz][a-z0-9]{0,8}(\\.[a-wyz][a-z0-9]{0,6}){0,2}",
-        option::of((1..=u16::MAX).prop_filter("443 is left off", |p| *p != 443)),
+        option::of(
+            (1..=u16::MAX).prop_filter("80 and 443 are left off", |p| ![80, 443].contains(p)),
+        ),
     )
         .prop_map(|(h, port)| match port {
             Some(p) => format!("{h}:{p}"),
