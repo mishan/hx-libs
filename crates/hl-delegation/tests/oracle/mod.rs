@@ -1,4 +1,4 @@
-//! A reference checker for steps 1-8 of `docs/design-v1.md` §4, written
+//! A reference checker for steps 1-10 of `docs/design-v1.md` §4, written
 //! from that document and `docs/delegation.md` alone: it uses
 //! hl-identity's codec and `verify_domain`, and none of hl-delegation, so
 //! that `verify` and this checker agreeing is evidence rather than one
@@ -17,11 +17,13 @@ use sha2::{Digest, Sha256};
 pub const REQUEST_DOMAIN: &str = "hl-delegation/request/v1";
 pub const GRANT_DOMAIN: &str = "hl-delegation/grant/v1";
 
+#[derive(Debug, Clone)]
 pub struct Root {
     pub key: [u8; 32],
     pub scopes: Vec<String>,
 }
 
+#[derive(Debug, Clone)]
 pub struct Config {
     pub aud: String,
     pub roots: Vec<Root>,
@@ -37,9 +39,88 @@ pub struct Allowed {
     pub time: u64,
 }
 
-/// Allowed, or the step (1 to 8) that refused.
+/// Allowed, or the step (1 to 10) that refused.
 pub type Outcome = Result<Allowed, u8>;
 
+/// What step 9 refuses: grants by name, keys by fingerprint, each a
+/// SHA-256.
+#[derive(Debug, Clone, Default)]
+pub struct Revoked {
+    pub grants: Vec<[u8; 32]>,
+    pub keys: Vec<[u8; 32]>,
+}
+
+/// §6's store, kept as every insert it ever recorded, in order. What it
+/// has pruned is worked out from that history each time.
+#[derive(Debug, Clone, Default)]
+pub struct Seen(Vec<Record>);
+
+#[derive(Debug, Clone)]
+struct Record {
+    agent: [u8; 32],
+    id: [u8; 16],
+    time: u64,
+    now: u64,
+}
+
+impl Seen {
+    /// Whether the `i`th record went at any insert after it.
+    fn pruned(&self, i: usize) -> bool {
+        let gone_after = self.0[i].time.saturating_add(600 + 120 + 300);
+        self.0[i + 1..].iter().any(|later| later.now > gone_after)
+    }
+
+    /// Whether (`agent`, `id`) was absent and is now recorded.
+    pub fn insert(
+        &mut self,
+        agent: [u8; 32],
+        id: [u8; 16],
+        time: u64,
+        now: u64,
+    ) -> Result<bool, &'static str> {
+        let same = |r: &Record| (r.agent, r.id) == (agent, id);
+        if (0..self.0.len()).any(|i| same(&self.0[i]) && !self.pruned(i)) {
+            return Ok(false);
+        }
+        // With this insert in the history, what it prunes itself counts
+        // beside what earlier ones did.
+        let mut next = self.clone();
+        next.0.push(Record {
+            agent,
+            id,
+            time,
+            now,
+        });
+        if (0..next.0.len()).any(|i| next.pruned(i) && time <= next.0[i].time) {
+            return Err("at or before a pruned request's time");
+        }
+        *self = next;
+        Ok(true)
+    }
+}
+
+/// All ten steps, against a store that lasts from one request to the next.
+pub fn verify(
+    request: &[u8],
+    payload: &[u8],
+    expected_action: &str,
+    config: &Config,
+    revoked: &Revoked,
+    now: u64,
+    seen: &mut Seen,
+) -> Outcome {
+    let ok = check(request, payload, expected_action, config, now)?;
+    let listed = |key: &[u8; 32]| revoked.keys.contains(&Sha256::digest(key).into());
+    if revoked.grants.contains(&ok.grant_hash) || listed(&ok.principal) || listed(&ok.agent) {
+        return Err(9);
+    }
+    match seen.insert(ok.agent, ok.id, ok.time, now) {
+        Ok(true) => Ok(ok),
+        Ok(false) | Err(_) => Err(10),
+    }
+}
+
+/// Steps 1-8.
 pub fn check(
     request: &[u8],
     payload: &[u8],
