@@ -151,8 +151,10 @@ in its `allowed` line; the caller acts only on bytes with that hash.
   hl-identity object, and the reverse; `seal_delegation_grant` has no
   way to sign an hl-identity domain.
 - I5 Monotone: removing a scope from a root, narrowing a root, adding
-  any revocation entry, removing an audience, or moving `now` past `exp`
-  or before `nbf` never turns Refused into Allowed. Removing a scope
+  any revocation entry, or removing an audience never turns Refused into
+  Allowed; and any `now` with `now >= exp` or `now + 120 < nbf` is
+  Refused. (Moving `now` in general isn't monotone: step 3's window can
+  refuse at one `now` and pass at an earlier one.) Removing a scope
   from the grant is not monotone: step 7 refuses a grant with any scope
   its root doesn't contain, so a narrower grant can be Allowed.
 - I6 A refusal changes nothing, and an allow records: the seen store is
