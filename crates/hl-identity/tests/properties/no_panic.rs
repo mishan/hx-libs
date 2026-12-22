@@ -78,17 +78,25 @@ fn every_entry_point(bytes: &[u8], context: &Item) {
     let h = &w.handover;
     let served = ServerChallenge::parse(&hex_at(h, "challenges.c2.signed_hex")).unwrap();
     let first = hex_at(h, "handovers.h0_1.signed_hex");
-    let key = handover::Handover::parse(&first).unwrap().old;
-    let chain = [first, bytes.to_vec()];
+    let h0 = handover::Handover::parse(&first).unwrap();
     let now = 1_759_708_800;
-    let followed = handover::pin(&chain, &served, now);
-    let _ = handover::repin(&chain, &followed, &[]);
+    // Pinned at the chain's first key with its commitment and no history,
+    // under which the untouched chain is followed, so a substituted link
+    // is walked rather than refused at the pin.
     let pinned = Pinned {
-        key,
-        commitment: None,
-        followed: &followed,
+        key: h0.old,
+        commitment: Some(handover::commitment(&h0.new)),
+        followed: &[],
         dismissed: &[],
     };
+    let untouched = [first.clone(), hex_at(h, "handovers.h1_2.signed_hex")];
+    assert!(matches!(
+        handover::check(&pinned, &untouched, &served, now),
+        handover::Verdict::Follow { .. }
+    ));
+    let chain = [first, bytes.to_vec()];
+    let followed = handover::pin(&chain, &served, now);
+    let _ = handover::repin(&chain, &followed, &[]);
     let _ = handover::check(&pinned, &chain, &served, now);
 
     let pair = Pair::new(Fingerprint([1; 32]), Fingerprint([2; 32]));
