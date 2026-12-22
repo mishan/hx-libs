@@ -2,6 +2,9 @@
 //! steps, and I3 (field tamper).
 
 mod common;
+mod near;
+
+use std::collections::BTreeSet;
 
 use common::request::{cases, World};
 use common::{other, text};
@@ -209,12 +212,16 @@ fn a_config_refuses_a_bad_audience_a_root_twice_and_a_scope_that_does_not_parse(
         );
     }
     let aud = format!("q.{fp}");
-    assert_eq!(
-        Config::new(&aud, &[(a, vec!["*:*:*"]), (a, vec!["x:y:z"])]).unwrap_err(),
-        ConfigError::DuplicateRoot(a)
-    );
-    assert_eq!(
-        Config::new(&aud, &[(a, vec!["*:*:*", "x:y:/*"])]).unwrap_err(),
-        ConfigError::Scope("x:y:/*".into(), ScopeError::Resource)
-    );
+    let [first, last] = near::misses(a);
+    let mut roots = [a, first, last, b].map(|key| (key, vec!["*:*:*"])).to_vec();
+    assert!(Config::new(&aud, &roots).is_ok());
+    roots.push((a, vec!["x:y:z"]));
+    let twice = Config::new(&aud, &roots).unwrap_err();
+    assert_eq!(twice, ConfigError::DuplicateRoot(a));
+    let scope = Config::new(&aud, &[(a, vec!["*:*:*", "x:y:/*"])]).unwrap_err();
+    let want = ConfigError::Scope("x:y:/*".into(), ScopeError::Resource);
+    assert_eq!(scope, want);
+    let texts = [ConfigError::Audience, twice, scope].map(|e| e.to_string());
+    assert!(texts.iter().all(|t| !t.is_empty()), "{texts:?}");
+    assert_eq!(BTreeSet::from(texts).len(), 3);
 }

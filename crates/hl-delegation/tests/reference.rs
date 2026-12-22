@@ -1,9 +1,10 @@
 //! The reference checker and its generator, on their own: generated
 //! cases reach every step, and a fair share of each answer.
 
+mod near;
 mod oracle;
 
-use oracle::gen::{case, sequence, Rng};
+use oracle::gen::{case, Rng};
 use oracle::Seen;
 
 #[test]
@@ -17,36 +18,6 @@ fn generated_cases_reach_every_step() {
         by_step[out.err().unwrap_or(0) as usize] += 1;
     }
     eprintln!("allowed, then refused at steps 1-8: {by_step:?}");
-    assert!(by_step[0] * 5 >= n, "allowed under 20%: {by_step:?}");
-    assert!((n - by_step[0]) * 5 >= n, "refused under 20%: {by_step:?}");
-    assert!(
-        by_step.iter().all(|&k| k >= 10),
-        "a step seldom reached: {by_step:?}"
-    );
-}
-
-#[test]
-fn generated_sequences_reach_every_step() {
-    let mut by_step = [0usize; 11];
-    let mut rng = Rng::new(2);
-    for _ in 0..100 {
-        let mut seen = Seen::default();
-        for e in sequence(&mut rng, 30) {
-            let c = &e.case;
-            let out = oracle::verify(
-                &c.request,
-                &c.payload,
-                &c.expected_action,
-                &c.config,
-                &e.revoked,
-                c.now,
-                &mut seen,
-            );
-            by_step[out.err().unwrap_or(0) as usize] += 1;
-        }
-    }
-    let n: usize = by_step.iter().sum();
-    eprintln!("allowed, then refused at steps 1-10: {by_step:?}");
     assert!(by_step[0] * 5 >= n, "allowed under 20%: {by_step:?}");
     assert!((n - by_step[0]) * 5 >= n, "refused under 20%: {by_step:?}");
     assert!(

@@ -63,11 +63,19 @@ struct Record {
     now: u64,
 }
 
+/// The two errors `Seen::insert` answers, for §6's checks 2 and 3.
+pub const BELOW_MARK: &str = "at or before a pruned request's time";
+pub const OWN_PRUNE: &str = "at or before what this insert would prune";
+
 impl Seen {
     /// Whether the `i`th record went at any insert after it.
     fn pruned(&self, i: usize) -> bool {
         let gone_after = self.0[i].time.saturating_add(600 + 120 + 300);
         self.0[i + 1..].iter().any(|later| later.now > gone_after)
+    }
+
+    fn pruned_through(&self, time: u64) -> bool {
+        (0..self.0.len()).any(|i| self.pruned(i) && time <= self.0[i].time)
     }
 
     /// Whether (`agent`, `id`) was absent and is now recorded.
@@ -82,6 +90,9 @@ impl Seen {
         if (0..self.0.len()).any(|i| same(&self.0[i]) && !self.pruned(i)) {
             return Ok(false);
         }
+        if self.pruned_through(time) {
+            return Err(BELOW_MARK);
+        }
         // With this insert in the history, what it prunes itself counts
         // beside what earlier ones did.
         let mut next = self.clone();
@@ -91,8 +102,8 @@ impl Seen {
             time,
             now,
         });
-        if (0..next.0.len()).any(|i| next.pruned(i) && time <= next.0[i].time) {
-            return Err("at or before a pruned request's time");
+        if next.pruned_through(time) {
+            return Err(OWN_PRUNE);
         }
         *self = next;
         Ok(true)

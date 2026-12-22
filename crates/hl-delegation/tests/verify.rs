@@ -2,17 +2,19 @@
 //! records), the order of its steps, and the seen store's edges.
 
 mod common;
+mod near;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use common::request::{cases, World, NOW};
 use common::{issuer, other, text};
 use hl_delegation::check::{Config, Refused, Why};
 use hl_delegation::scope::Action;
-use hl_delegation::seen::{Forgotten, MemoryStore, SeenStore};
+use hl_delegation::seen::{MemoryStore, SeenStore};
 use hl_delegation::verify::{verify, Allowed, Revoked};
 use hl_identity::cbor::Value;
 use hl_identity::Fingerprint;
+use near::{audience_misses, misses, text_misses};
 use sha2::{Digest, Sha256};
 
 fn run(w: &World, revoked: &Revoked, seen: &mut impl SeenStore) -> Result<Allowed, Refused> {
@@ -71,29 +73,23 @@ fn at(now: u64) -> World {
     w
 }
 
-/// Numbers every reason, so that a new one doesn't compile until it is
-/// here, and then fails until a case below reaches it.
-const REASONS: usize = 17;
-fn reason(why: &Why) -> usize {
-    match why {
-        Why::Request(_) => 0,
-        Why::Audience => 1,
-        Why::Body => 2,
-        Why::Action => 3,
-        Why::Time => 4,
-        Why::Grant(_) => 5,
-        Why::NotARoot => 6,
-        Why::Agent => 7,
-        Why::GrantAudience => 8,
-        Why::Window => 9,
-        Why::Containment => 10,
-        Why::Covering => 11,
-        Why::GrantRevoked => 12,
-        Why::PrincipalRevoked => 13,
-        Why::AgentRevoked => 14,
-        Why::Replay => 15,
-        Why::SeenStore(_) => 16,
-    }
+/// A reason's name, its variant's.
+fn reason(why: &Why) -> String {
+    let debug = format!("{why:?}");
+    debug.split('(').next().unwrap().to_string()
+}
+
+/// Every variant of `Why`, read from its source, so that a new one fails
+/// here until a case reaches it.
+fn reasons() -> BTreeSet<String> {
+    let source = include_str!("../src/check.rs");
+    let body = source.split("pub enum Why {").nth(1).unwrap();
+    let body = body.split("\n}").next().unwrap();
+    body.lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with(|c: char| c.is_ascii_uppercase()))
+        .map(|l| l.split([',', '(', ' ']).next().unwrap().to_string())
+        .collect()
 }
 
 #[test]
@@ -127,14 +123,20 @@ fn a_refusal_at_any_step_leaves_the_store_as_it_was() {
         ("replay of what was pruned", base(), none(), forgetful, 10),
     ]);
 
-    let (mut steps, mut reasons) = (BTreeSet::new(), BTreeSet::new());
+    let (mut steps, mut texts) = (BTreeSet::new(), BTreeMap::new());
     for (name, w, revoked, mut seen, step) in refusals {
         let before = seen.clone();
         let refused = run(&w, &revoked, &mut seen).unwrap_err();
         assert_eq!(refused.step, step, "{name}: {refused}");
         assert_eq!(seen, before, "{name}");
         steps.insert(step);
-        reasons.insert(reason(&refused.why));
+        let text = refused.why.to_string();
+        assert_ne!(text, "", "{name}");
+        let whole = refused.to_string();
+        assert!(whole.contains(&text) && whole.contains(&step.to_string()));
+        let reason = reason(&refused.why);
+        let sharing = texts.insert(text, reason.clone());
+        assert_eq!(sharing.unwrap_or(reason.clone()), reason, "{name}");
 
         // The same store does change for a request that is allowed.
         let later = fresh(7, NOW + 1022, NOW + 1022);
@@ -142,7 +144,7 @@ fn a_refusal_at_any_step_leaves_the_store_as_it_was() {
         assert_ne!(seen, before, "{name}");
     }
     assert_eq!(steps, (1..=10).collect());
-    assert_eq!(reasons, (0..REASONS).collect());
+    assert_eq!(texts.into_values().collect::<BTreeSet<_>>(), reasons());
 }
 
 #[test]
@@ -160,6 +162,53 @@ fn an_allow_says_who_and_what_and_is_recorded() {
     assert_eq!(recorded, Ok(true));
     assert_eq!(seen, want);
     assert_eq!(why(&w, &mut seen), Why::Replay);
+}
+
+#[test]
+fn a_near_miss_is_never_taken_for_the_value() {
+    let base = World::base;
+    let mut worlds: Vec<(&str, World, u8)> = vec![];
+    let mut add = |name, change: &dyn Fn(&mut World), step| {
+        let mut w = base();
+        change(&mut w);
+        worlds.push((name, w, step));
+    };
+    for near in audience_misses(&base().aud) {
+        add("request aud", &|w| w.aud = near.clone(), 2);
+        add("grant aud", &|w| w.grant.aud = vec![near.clone()], 5);
+    }
+    for near in misses(Sha256::digest(&base().payload).into()) {
+        let body = Some(Value::Bytes(near.to_vec()));
+        add("body", &|w| w.edits.push((text("body"), body.clone())), 2);
+    }
+    for near in text_misses(&base().expected) {
+        add("action", &|w| w.expected = near.clone(), 2);
+    }
+    for near in misses(issuer().public()) {
+        add("root", &|w| w.roots[0].0 = near, 5);
+    }
+    for near in misses(base().agent) {
+        add("grant agent", &|w| w.grant.agent = near, 5);
+    }
+    for (name, w, step) in worlds {
+        let refused = run(&w, &none(), &mut MemoryStore::default()).unwrap_err();
+        assert_eq!(refused.step, step, "{name}");
+    }
+
+    let grant: [u8; 32] = Sha256::digest(base().grant_bytes()).into();
+    let keys = [issuer().public(), base().agent].map(|k| Fingerprint::of(&k));
+    let near_keys = keys.iter().flat_map(|k| misses(k.0)).map(Fingerprint);
+    let near = Revoked::new(misses(grant), near_keys);
+    assert!(run(&base(), &near, &mut MemoryStore::default()).is_ok());
+    // Each value alone, with nothing else listed.
+    for revoked in [
+        Revoked::new([grant], []),
+        Revoked::new([], [keys[0]]),
+        Revoked::new([], [keys[1]]),
+    ] {
+        let refused = run(&base(), &revoked, &mut MemoryStore::default());
+        assert_eq!(refused.unwrap_err().step, 9, "{revoked:?}");
+    }
 }
 
 struct Broken;
@@ -210,8 +259,10 @@ fn a_replay_is_refused_at_every_edge_and_after_the_clock_steps_back() {
     assert_eq!(why(&at(NOW), &mut seen), Why::Replay, "still held");
     assert!(run(&fresh(2, NOW + 1021, NOW + 1021), &none(), &mut seen).is_ok());
     for now in [NOW, NOW + 600] {
-        let refused = why(&at(now), &mut seen);
-        assert!(matches!(refused, Why::SeenStore(_)), "{refused:?}");
+        match why(&at(now), &mut seen) {
+            Why::SeenStore(e) => assert!(e.contains(&NOW.to_string()), "{e}"),
+            other => panic!("{other:?}"),
+        }
     }
 }
 
@@ -250,31 +301,4 @@ fn a_clock_that_jumps_far_ahead_and_back_fails_closed() {
         assert!(matches!(refused, Why::SeenStore(_)), "{refused:?}");
     }
     assert!(run(&fresh(4, far + 1, far + 1), &none(), &mut seen).is_ok());
-}
-
-#[test]
-fn a_request_at_or_before_what_its_own_insert_would_prune_is_an_error() {
-    let mut seen = MemoryStore::default();
-    let agent = [1; 32];
-    assert_eq!(
-        seen.insert_if_absent(&agent, &[1; 16], 5000, 5000),
-        Ok(true)
-    );
-    let before = seen.clone();
-    for time in [4999, 5000] {
-        let refused = seen.insert_if_absent(&agent, &[2; 16], time, 6021);
-        let pruned_through = 5000;
-        assert_eq!(
-            refused,
-            Err(Forgotten {
-                time,
-                pruned_through
-            })
-        );
-        assert_eq!(seen, before);
-    }
-    assert_eq!(
-        seen.insert_if_absent(&agent, &[2; 16], 5001, 6021),
-        Ok(true)
-    );
 }

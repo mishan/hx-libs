@@ -8,6 +8,8 @@ use hl_identity::cbor::{self, Value};
 use hl_identity::Fingerprint;
 use sha2::{Digest, Sha256};
 
+use crate::near::{audience_misses, misses};
+
 use super::{Config, Revoked, Root, GRANT_DOMAIN, REQUEST_DOMAIN};
 
 /// SplitMix64: a fixed seed gives the same cases on every run.
@@ -538,9 +540,11 @@ fn fingerprint(key: &SigningKey) -> [u8; 32] {
     Sha256::digest(public(key)).into()
 }
 
-/// Two agents share four ids, so ids meet again from the same agent and
-/// from the other.
+/// Two agents share three ids, each a near miss of the first, so ids meet
+/// again from the same agent and from the other.
 pub fn draft(rng: &mut Rng, now: u64) -> Draft {
+    let id = [7; 16];
+    let [first, last] = misses(id);
     let mut keys = [0u8, 1, 2];
     rng.shuffle(&mut keys);
     let listed = 1 + rng.below(2);
@@ -555,8 +559,8 @@ pub fn draft(rng: &mut Rng, now: u64) -> Draft {
             let mut scopes: Vec<String> = (0..1 + rng.below(3))
                 .map(|_| rng.pick(ROOT_SCOPES).to_string())
                 .collect();
-            // Every fourth root is left to whatever the pool gave it.
-            if rng.below(4) != 0 {
+            // Every fifth root is left to whatever the pool gave it.
+            if rng.below(5) != 0 {
                 scopes.push("*:*:*".to_string());
             }
             rng.shuffle(&mut scopes);
@@ -565,11 +569,13 @@ pub fn draft(rng: &mut Rng, now: u64) -> Draft {
         })
         .collect();
     let mut grant_aud = vec![audience()];
+    let near = rng.pick(&audience_misses(&grant_aud[0]));
     match rng.below(20) {
-        0 => grant_aud = vec!["other.x".to_string()],
-        1..=6 => grant_aud.push("other.x".to_string()),
+        0 => grant_aud = vec![near],
+        1..=6 => grant_aud.push(near),
         _ => {}
     }
+    grant_aud.sort();
     let mut scopes: Vec<String> = (0..1 + rng.below(2))
         .map(|_| match rng.below(2) {
             0 => GRANT_SCOPES[0].to_string(),
@@ -593,19 +599,24 @@ pub fn draft(rng: &mut Rng, now: u64) -> Draft {
             0 => rng.pick(ACTIONS),
             _ => ACTIONS[0],
         },
-        id: [rng.below(4) as u8; 16],
+        id: rng.pick(&[id, first, last]),
         time: rng.pick(&[now, now, now - 60, now - 600, now + 120]),
         roots,
     }
 }
 
-/// Lists that sometimes name the grant or a key a case may use, and
-/// always hold entries that must not count: a hash in the wrong list,
-/// and a key where its fingerprint belongs.
+/// Lists that sometimes name the grant or a key a case may use. Most hold
+/// entries that must not count: near misses of those, a hash in the wrong
+/// list, and keys where their fingerprints belong. The rest start empty.
 pub fn revoked(rng: &mut Rng, grant_hash: [u8; 32]) -> Revoked {
     let (i, a) = (identity(rng.below(3) as u8), agent(rng.below(2) as u8));
-    let mut grants = vec![fingerprint(&i), fingerprint(&a)];
-    let mut keys = vec![grant_hash, public(&i), public(&a)];
+    let (mut grants, mut keys) = (vec![], vec![]);
+    if rng.below(3) != 0 {
+        grants.extend(misses(grant_hash));
+        keys.extend([grant_hash, public(&i), public(&a)]);
+        keys.extend(misses(fingerprint(&i)));
+        keys.extend(misses(fingerprint(&a)));
+    }
     if rng.below(15) == 0 {
         grants.push(grant_hash);
     }
@@ -647,7 +658,13 @@ pub fn sequence(rng: &mut Rng, len: usize) -> Vec<Event> {
             }
             let (mut case, grant_hash) = match rng.below(10) {
                 0 => (case(rng), [0; 32]),
-                1..=3 if !past.is_empty() => {
+                // An old request, by a clock put back to its own time.
+                1 | 2 if !past.is_empty() => {
+                    let (case, time, hash) = rng.pick(&past);
+                    let now = time + rng.pick(&[0, 600]);
+                    (Case { now, ..case }, hash)
+                }
+                3 if !past.is_empty() => {
                     let (case, _, hash) = recent(rng, &past);
                     (Case { now: clock, ..case }, hash)
                 }

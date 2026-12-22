@@ -1,11 +1,13 @@
 //! The invariants of `docs/design-v1.md` §7 over generated requests: I1,
 //! `check` and `verify` decide every case as the reference checker does,
 //! step for step; I5, monotone; I7, no hidden order; and the seen store
-//! never records a request twice.
+//! answers as the reference's does and never records a request twice.
 
+mod conformance;
+mod near;
 mod oracle;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use hl_delegation::check::{check, Config, Refused};
 use hl_delegation::scope::Action;
@@ -136,10 +138,13 @@ fn run(c: &Case, r: &oracle::Revoked, seen: &mut MemoryStore) -> Result<Allowed,
 fn verify_agrees_with_the_reference_on_every_generated_sequence() {
     let mut rng = Rng::new(3);
     let mut kinds = BTreeMap::<String, usize>::new();
-    let (mut n, mut allowed) = (0, 0);
+    let mut by_step = [0; 11];
+    let (mut steps_back, mut allowed_behind, mut pruned_replays) = (0, 0, 0);
     for i in 0..100 {
         let (mut seen, mut want_seen) = (MemoryStore::default(), oracle::Seen::default());
-        for (j, e) in sequence(&mut rng, 30).iter().enumerate() {
+        let (mut last, mut newest, mut allowed) = (0, 0, HashSet::new());
+        let events = sequence(&mut rng, 30);
+        for (j, e) in events.iter().enumerate() {
             let c = &e.case;
             let want = oracle::verify(
                 &c.request,
@@ -152,15 +157,22 @@ fn verify_agrees_with_the_reference_on_every_generated_sequence() {
             )
             .map(|ok| (ok.principal, ok.agent, ok.action, ok.grant_hash));
             let got = run(c, &e.revoked, &mut seen);
-            n += 1;
+            by_step[want.as_ref().map_or_else(|step| *step, |_| 0) as usize] += 1;
+            steps_back += usize::from(c.now < last);
             match &got {
-                Ok(_) => allowed += 1,
+                Ok(_) => {
+                    allowed_behind += usize::from(c.now < newest);
+                    allowed.insert(&c.request);
+                }
                 Err(r) => {
                     let why = format!("{:?}", r.why);
                     let kind = why.split('(').next().unwrap().to_string();
+                    let replay = kind == "SeenStore" && allowed.contains(&c.request);
+                    pruned_replays += usize::from(replay);
                     *kinds.entry(kind).or_default() += 1;
                 }
             }
+            (last, newest) = (c.now, newest.max(c.now));
             let got = got
                 .map(|ok| {
                     let action = ok.action().to_string();
@@ -170,9 +182,15 @@ fn verify_agrees_with_the_reference_on_every_generated_sequence() {
             assert_eq!(got, want, "request {j} of sequence {i}");
         }
     }
+    let (n, allowed) = (by_step.iter().sum::<usize>(), by_step[0]);
     assert!(
-        allowed * 5 >= n && (n - allowed) * 5 >= n,
-        "{allowed} of {n} allowed"
+        allowed * 5 >= n && (n - allowed) * 5 >= n && by_step.iter().all(|&k| k >= 10),
+        "allowed, then refused at steps 1-10: {by_step:?}"
+    );
+    assert!(
+        steps_back >= 100 && allowed_behind >= 100 && pruned_replays >= 10,
+        "{steps_back} steps back, {allowed_behind} allowed behind the newest clock, \
+         {pruned_replays} replays of a pruned request"
     );
     for kind in [
         "GrantRevoked",
@@ -334,13 +352,18 @@ fn the_answer_does_not_depend_on_the_order_of_roots_scopes_or_revocations() {
 }
 
 #[test]
+fn the_memory_store_answers_as_the_reference() {
+    conformance::answers_as_the_reference(MemoryStore::default);
+}
+
+#[test]
 fn no_request_is_recorded_twice_however_the_clock_moves() {
     let mut rng = Rng::new(8);
     let (mut recorded, mut held, mut forgotten) = (0, 0, 0);
     for _ in 0..100 {
         let mut seen = MemoryStore::default();
         let mut past: Vec<([u8; 32], [u8; 16], u64)> = vec![];
-        let (mut clock, mut mark) = (START, None);
+        let mut clock = START;
         for _ in 0..30 {
             clock = clock + rng.pick(&[0, 1, 600, 1021, 5000]) - rng.pick(&[0, 0, 1, 419, 1100]);
             let time = clock - rng.pick(&[0, 1, 600]);
@@ -360,12 +383,6 @@ fn no_request_is_recorded_twice_however_the_clock_moves() {
                     assert_eq!(seen, before);
                 }
             }
-            // Nothing is as old as time 0, so once anything has been pruned
-            // the error names the mark.
-            let probe = seen.clone().insert_if_absent(&[9; 32], &[9; 16], 0, 0);
-            let now_marked = probe.err().map(|e| e.pruned_through);
-            assert!(now_marked >= mark, "{mark:?} fell to {now_marked:?}");
-            mark = now_marked;
         }
     }
     assert!(
