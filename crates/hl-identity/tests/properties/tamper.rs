@@ -93,9 +93,9 @@ fn no_altered_copy_is_read() {
 
 /// The tamper property is only as wide as the catalog: every object in
 /// the vector files is in it, a case refused by design, under a reject
-/// list, or under a key [`NOT_OBJECT_KEYS`] names. An object nested in
-/// another's `fields` is claimed by an object in the catalog with its
-/// bytes.
+/// list, or under a key [`NOT_OBJECT_KEYS`] names, and every one is of a
+/// kind some parser reads. An object nested in another's `fields` is
+/// claimed by an object in the catalog with its bytes.
 #[test]
 fn every_vector_object_is_in_the_catalog() {
     let w = world();
@@ -103,6 +103,9 @@ fn every_vector_object_is_in_the_catalog() {
     object_paths("identity", &w.identity, "", false, &mut paths);
     object_paths("handover", &w.handover, "", false, &mut paths);
     let (items, refused) = catalog();
+    for i in items {
+        assert!(readers(i.kind).next().is_some(), "nothing reads {}", i.path);
+    }
     let key = |p: &str| p.rsplit('.').next().unwrap().to_owned();
     let unclaimed: Vec<&String> = paths
         .iter()

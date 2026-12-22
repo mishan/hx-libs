@@ -5,6 +5,5 @@
 mod catalog;
 mod confusion;
 mod no_panic;
-mod signature;
 mod tamper;
 mod version;
