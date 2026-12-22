@@ -8,7 +8,9 @@ use hl_identity::cbor::{self, Value};
 use hl_identity::Fingerprint;
 use sha2::{Digest, Sha256};
 
-use super::{Config, Root, GRANT_DOMAIN, REQUEST_DOMAIN};
+use crate::near::{audience_misses, misses};
+
+use super::{Config, Revoked, Root, GRANT_DOMAIN, REQUEST_DOMAIN};
 
 /// SplitMix64: a fixed seed gives the same cases on every run.
 pub struct Rng(u64);
@@ -26,19 +28,26 @@ impl Rng {
         z ^ (z >> 31)
     }
 
-    fn below(&mut self, n: usize) -> usize {
+    pub fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
 
-    fn pick<T: Clone>(&mut self, xs: &[T]) -> T {
+    pub fn pick<T: Clone>(&mut self, xs: &[T]) -> T {
         xs[self.below(xs.len())].clone()
     }
 
     fn bytes(&mut self, n: usize) -> Vec<u8> {
         (0..n).map(|_| self.next() as u8).collect()
     }
+
+    pub fn shuffle<T>(&mut self, xs: &mut [T]) {
+        for i in (1..xs.len()).rev() {
+            xs.swap(i, self.below(i + 1));
+        }
+    }
 }
 
+#[derive(Clone)]
 pub struct Case {
     pub request: Vec<u8>,
     pub payload: Vec<u8>,
@@ -68,7 +77,7 @@ pub fn audience() -> String {
 
 /// Root scopes, and the shared pool of nested resources grant scopes and
 /// actions are drawn from, so containment and covering go both ways.
-const ROOT_SCOPES: &[&str] = &[
+pub const ROOT_SCOPES: &[&str] = &[
     "*:*:*",
     "*:*:*",
     "build:*:*",
@@ -445,4 +454,234 @@ pub fn case(rng: &mut Rng) -> Case {
         config: Config { aud, roots },
         now,
     }
+}
+
+/// When every sequence starts, and most of [`case`]'s requests are made.
+pub const START: u64 = 1_800_000_000;
+
+/// A well-formed request and the roots it is checked under, as terms a
+/// test may change before they are signed.
+#[derive(Debug, Clone)]
+pub struct Draft {
+    pub issuer: u8,
+    pub agent: u8,
+    pub grant_aud: Vec<String>,
+    pub scopes: Vec<String>,
+    pub nbf: u64,
+    pub exp: u64,
+    pub action: &'static str,
+    pub id: [u8; 16],
+    pub time: u64,
+    pub roots: Vec<Root>,
+}
+
+impl Draft {
+    fn grant(&self) -> Vec<u8> {
+        let entries = vec![
+            (
+                text("issuer"),
+                Value::Bytes(public(&identity(self.issuer)).to_vec()),
+            ),
+            (
+                text("agent"),
+                Value::Bytes(public(&agent(self.agent)).to_vec()),
+            ),
+            (text("aud"), texts(&self.grant_aud)),
+            (text("scopes"), texts(&self.scopes)),
+            (text("nbf"), Value::Uint(self.nbf)),
+            (text("exp"), Value::Uint(self.exp)),
+            (text("v"), Value::Uint(1)),
+        ];
+        seal(entries, &identity(self.issuer), GRANT_DOMAIN)
+    }
+
+    pub fn grant_hash(&self) -> [u8; 32] {
+        Sha256::digest(self.grant()).into()
+    }
+
+    /// The fingerprints of the issuer's key and the agent's.
+    pub fn fingerprints(&self) -> [[u8; 32]; 2] {
+        [
+            fingerprint(&identity(self.issuer)),
+            fingerprint(&agent(self.agent)),
+        ]
+    }
+
+    pub fn case(&self, now: u64) -> Case {
+        let key = agent(self.agent);
+        let payload = b"payload".to_vec();
+        let entries = vec![
+            (text("agent"), Value::Bytes(public(&key).to_vec())),
+            (text("aud"), text(&audience())),
+            (text("action"), text(self.action)),
+            (
+                text("body"),
+                Value::Bytes(Sha256::digest(&payload).to_vec()),
+            ),
+            (text("time"), Value::Uint(self.time)),
+            (text("id"), Value::Bytes(self.id.to_vec())),
+            (text("grant"), Value::Bytes(self.grant())),
+            (text("v"), Value::Uint(1)),
+        ];
+        Case {
+            request: seal(entries, &key, REQUEST_DOMAIN),
+            payload,
+            expected_action: self.action.to_string(),
+            config: Config {
+                aud: audience(),
+                roots: self.roots.clone(),
+            },
+            now,
+        }
+    }
+}
+
+fn fingerprint(key: &SigningKey) -> [u8; 32] {
+    Sha256::digest(public(key)).into()
+}
+
+/// Two agents share three ids, each a near miss of the first, so ids meet
+/// again from the same agent and from the other.
+pub fn draft(rng: &mut Rng, now: u64) -> Draft {
+    let id = [7; 16];
+    let [first, last] = misses(id);
+    let mut keys = [0u8, 1, 2];
+    rng.shuffle(&mut keys);
+    let listed = 1 + rng.below(2);
+    let issuer = if rng.below(20) == 0 {
+        keys[2]
+    } else {
+        keys[rng.below(listed)]
+    };
+    let roots = keys[..listed]
+        .iter()
+        .map(|&i| {
+            let mut scopes: Vec<String> = (0..1 + rng.below(3))
+                .map(|_| rng.pick(ROOT_SCOPES).to_string())
+                .collect();
+            // Every fifth root is left to whatever the pool gave it.
+            if rng.below(5) != 0 {
+                scopes.push("*:*:*".to_string());
+            }
+            rng.shuffle(&mut scopes);
+            let key = public(&identity(i));
+            Root { key, scopes }
+        })
+        .collect();
+    let mut grant_aud = vec![audience()];
+    let near = rng.pick(&audience_misses(&grant_aud[0]));
+    match rng.below(20) {
+        0 => grant_aud = vec![near],
+        1..=6 => grant_aud.push(near),
+        _ => {}
+    }
+    grant_aud.sort();
+    let mut scopes: Vec<String> = (0..1 + rng.below(2))
+        .map(|_| match rng.below(2) {
+            0 => GRANT_SCOPES[0].to_string(),
+            _ => rng.pick(GRANT_SCOPES).to_string(),
+        })
+        .collect();
+    scopes.sort();
+    scopes.dedup();
+    let nbf = match rng.below(12) {
+        0 => now + 121,
+        _ => now - 3600,
+    };
+    Draft {
+        issuer,
+        agent: rng.below(2) as u8,
+        grant_aud,
+        scopes,
+        nbf,
+        exp: nbf + 604800,
+        action: match rng.below(4) {
+            0 => rng.pick(ACTIONS),
+            _ => ACTIONS[0],
+        },
+        id: rng.pick(&[id, first, last]),
+        time: rng.pick(&[now, now, now - 60, now - 600, now + 120]),
+        roots,
+    }
+}
+
+/// Lists that sometimes name the grant or a key a case may use. Most hold
+/// entries that must not count: near misses of those, a hash in the wrong
+/// list, and keys where their fingerprints belong. The rest start empty.
+pub fn revoked(rng: &mut Rng, grant_hash: [u8; 32]) -> Revoked {
+    let (i, a) = (identity(rng.below(3) as u8), agent(rng.below(2) as u8));
+    let (mut grants, mut keys) = (vec![], vec![]);
+    if rng.below(3) != 0 {
+        grants.extend(misses(grant_hash));
+        keys.extend([grant_hash, public(&i), public(&a)]);
+        keys.extend(misses(fingerprint(&i)));
+        keys.extend(misses(fingerprint(&a)));
+    }
+    if rng.below(15) == 0 {
+        grants.push(grant_hash);
+    }
+    if rng.below(8) == 0 {
+        keys.push(fingerprint(&i));
+    }
+    if rng.below(8) == 0 {
+        keys.push(fingerprint(&a));
+    }
+    rng.shuffle(&mut grants);
+    rng.shuffle(&mut keys);
+    Revoked { grants, keys }
+}
+
+pub struct Event {
+    pub case: Case,
+    pub revoked: Revoked,
+}
+
+/// Requests for one store, in order: new ones, exact replays, and
+/// [`case`]'s, by a clock that moves both ways and lands on the edges of
+/// earlier requests' windows.
+pub fn sequence(rng: &mut Rng, len: usize) -> Vec<Event> {
+    let mut clock = START;
+    let mut past: Vec<(Case, u64, [u8; 32])> = vec![];
+    let recent = |rng: &mut Rng, past: &[(Case, u64, [u8; 32])]| {
+        past[past.len() - 1 - rng.below(past.len().min(4))].clone()
+    };
+    (0..len)
+        .map(|_| {
+            match rng.below(8) {
+                0 => clock += rng.pick(&[1, 60, 300]),
+                1 => clock -= rng.pick(&[1, 419, 1100]),
+                2 | 3 if !past.is_empty() => {
+                    let time = recent(rng, &past).1;
+                    clock = time + rng.pick(&[600, 601, 1020, 1021]);
+                }
+                _ => {}
+            }
+            let (mut case, grant_hash) = match rng.below(10) {
+                0 => (case(rng), [0; 32]),
+                // An old request, by a clock put back to its own time.
+                1 | 2 if !past.is_empty() => {
+                    let (case, time, hash) = rng.pick(&past);
+                    let now = time + rng.pick(&[0, 600]);
+                    (Case { now, ..case }, hash)
+                }
+                3 if !past.is_empty() => {
+                    let (case, _, hash) = recent(rng, &past);
+                    (Case { now: clock, ..case }, hash)
+                }
+                _ => {
+                    let d = draft(rng, clock);
+                    let (case, hash) = (d.case(clock), d.grant_hash());
+                    past.push((case.clone(), d.time, hash));
+                    (case, hash)
+                }
+            };
+            if rng.below(25) == 0 {
+                case.payload.push(0);
+            }
+            Event {
+                revoked: revoked(rng, grant_hash),
+                case,
+            }
+        })
+        .collect()
 }

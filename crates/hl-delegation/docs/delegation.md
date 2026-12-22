@@ -1,7 +1,6 @@
 # Delegation
 
-Status: draft. Sections are added as they are built: §2, §3 and §4 so
-far, §4 without revocation and replay.
+Status: draft. Sections are added as they are built: §2 to §5 so far.
 They are built from the [v1 design](design-v1.md).
 
 hl-delegation lets a person give an agent narrow, short-lived, revocable
@@ -137,11 +136,12 @@ Anything else is not contained. Containment is decided by these rules
 alone, so it is sound by construction. A narrower grant must show, for
 each of its scopes, a scope of its parent that contains it.
 
-## 4. Checking a request
+## 4. Verifying a request
 
-`check(request, payload, expected_action, config, now)` runs steps 1 to 8
-below and reports the first that fails, as `Refused { step, why }`;
-vectors pin the step, not the wording of `why`. A config is an audience
+`verify(request, payload, expected_action, config, revoked, now, seen)`
+runs the steps below and reports the first that fails, as
+`Refused { step, why }`; vectors pin the step, not the wording of `why`,
+and cover steps 1 to 8. A config is an audience
 id and roots, each a principal's identity key with the scopes it may
 grant. The audience id is `<name>.<fingerprint>`: the operator's key
 fingerprint as hl-identity displays it (52 lowercase Crockford base32
@@ -161,7 +161,68 @@ is built.
 7. Each grant scope is contained (§3.3) by a scope of that same root.
 8. A grant scope covers (§3.2) the action.
 
-What passes is `Checked`: the principal, agent, action, grant name, and
-the request's `id` and `time`. It is not an allow. `verify` is `check`
-followed by the revocation lists and the seen store (steps 9 and 10),
-and only it answers Allowed.
+9. Not revoked: `revoked` lists neither the grant's name, nor the
+   fingerprint of its issuer's key or of the agent's.
+10. The seen store (§5) had no request with this `agent` and `id`, and
+    has now recorded it. A replay and a store that fails are both
+    refused, for different reasons.
+
+What passes is `Allowed`: the principal, agent, action and grant name.
+Only `verify` makes one. A request that was allowed is refused from then
+on. A refusal at any step leaves the seen store unchanged, unless the
+store itself failed while writing (§5).
+
+`check` is steps 1 to 8 alone, for a caller with neither list nor store
+at hand. What it passes is `Checked`, which is not an allow, and which
+`verify` does not accept: it runs those steps itself.
+
+## 5. The seen store
+
+One store serves one audience, and every verifier for that audience uses it.
+It holds the `agent`, `id` and `time` of each request allowed, and
+`pruned_through`, the newest `time` of any it has since dropped. An entry is
+due to go once `now > time + 1020` (saturating): the 600 s window, the 120 s
+skew and a margin of 300 s.
+
+`insert_if_absent(agent, id, time, now)` answers:
+
+- false, if that `agent` and `id` are held, even if due to go;
+- else an error, if `time` is at or before `pruned_through`, counting
+  what this insert would itself drop: whether such a request was seen is
+  no longer known;
+- else true, having dropped what is due, raised `pruned_through` to the
+  newest of it, and recorded the request.
+
+Inserts, from any process and for any requests, take effect one at a
+time, each on the state the last one left. Before the answer is true, the
+entry, what it dropped and `pruned_through` are all durable; after a crash
+at any point, no entry is missing unless `pruned_through` covers its
+`time`. False changes nothing, nor does an error found before writing. If
+a write fails and can't be undone, the answer is an error and the store
+holds its old state or the whole new one, never a drop without its mark;
+the request may then be refused as a replay. `pruned_through` never goes
+down.
+
+A replay carries its request's own `time`, so once the entry is dropped
+the replay is an error whatever the clock reads. A valid request is at
+most 600 s old, so a clock stepped back by up to 420 s after entries were
+dropped refuses none.
+
+A clock that jumps far ahead and is then corrected can refuse valid
+requests: any whose `time` is not after `pruned_through`. How soon a newly
+signed one passes depends on what was inserted meanwhile:
+
+- if inserts dropped only requests from before the jump, once the clock
+  passes the newest of those, which is soon;
+- if a request recorded at the false time was itself dropped, once the
+  clock passes that false time.
+
+Requests signed before then stay refused, so they must be signed again.
+
+Deleting the store to recover is unsafe: requests still in their window
+can be replayed, as can ones signed at the false time once the clock
+reaches it.
+
+`MemoryStore` keeps this in memory, so it is durable only as long as its
+process: a verifier restarted with an empty one allows replays of recent
+requests. It is for tests.

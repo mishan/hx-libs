@@ -1,7 +1,8 @@
 //! Steps 1-8 of verification (`docs/delegation.md` §4): everything about
-//! a request that needs no revocation list and no seen store. `verify`
-//! (steps 9 and 10) builds on [`check`] and is the only way to an allow;
-//! a [`Checked`] request may still be revoked or a replay.
+//! a request that needs no revocation list and no seen store.
+//! [`crate::verify::verify`] (steps 9 and 10) builds on [`check`] and is
+//! the only way to an allow; a [`Checked`] request may still be revoked or
+//! a replay.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -100,6 +101,12 @@ pub enum Why {
     Window,
     Containment,
     Covering,
+    GrantRevoked,
+    PrincipalRevoked,
+    AgentRevoked,
+    Replay,
+    /// The seen store failed, with what it said.
+    SeenStore(String),
 }
 
 impl Why {
@@ -113,6 +120,8 @@ impl Why {
             Why::Window => 6,
             Why::Containment => 7,
             Why::Covering => 8,
+            Why::GrantRevoked | Why::PrincipalRevoked | Why::AgentRevoked => 9,
+            Why::Replay | Why::SeenStore(_) => 10,
         }
     }
 }
@@ -132,6 +141,11 @@ impl fmt::Display for Why {
             Why::Window => write!(f, "grant is not in force"),
             Why::Containment => write!(f, "grant reaches past its root's scopes"),
             Why::Covering => write!(f, "no grant scope covers the action"),
+            Why::GrantRevoked => write!(f, "grant is revoked"),
+            Why::PrincipalRevoked => write!(f, "principal's key is revoked"),
+            Why::AgentRevoked => write!(f, "agent's key is revoked"),
+            Why::Replay => write!(f, "request was already allowed"),
+            Why::SeenStore(e) => write!(f, "seen store: {e}"),
         }
     }
 }
