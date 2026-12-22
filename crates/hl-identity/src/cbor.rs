@@ -408,3 +408,333 @@ mod tests {
         assert!(back.without("v").get("v").is_none());
     }
 }
+
+/// The codec against inputs nobody wrote by hand: every value encodes to
+/// the one form an independent encoder here gives it, decodes back to
+/// itself with its map keys in bytewise order, and every other form of
+/// it is refused with the error that names what is wrong.
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+    use proptest::sample::select;
+
+    /// Each side of every change of head width (RFC 8949 §3), where a
+    /// shortest-form encoder goes wrong if it does.
+    const EDGES: [u64; 10] = [
+        0,
+        23,
+        24,
+        255,
+        256,
+        65_535,
+        65_536,
+        0xffff_ffff,
+        1 << 32,
+        u64::MAX,
+    ];
+
+    fn uint() -> impl Strategy<Value = u64> {
+        prop_oneof![select(EDGES.to_vec()), 0..300u64, any::<u64>()]
+    }
+
+    /// Lengths at the same edges as far as memory allows: a 4 GiB string
+    /// is not a test input.
+    fn len() -> impl Strategy<Value = usize> {
+        prop_oneof![
+            8 => 0..30usize,
+            2 => select(vec![255, 256]),
+            1 => select(vec![65_535, 65_536]),
+        ]
+    }
+
+    fn leaf() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            uint().prop_map(Value::Uint),
+            vec(any::<u8>(), 0..40).prop_map(Value::Bytes),
+            (len(), any::<u8>()).prop_map(|(n, b)| Value::Bytes(vec![b; n])),
+            "\\PC{0,12}".prop_map(Value::Text),
+            (len(), select(vec!["a", "\u{e9}", "\u{1f600}"]))
+                .prop_map(|(n, c)| Value::Text(c.repeat(n / c.len()))),
+            any::<bool>().prop_map(Value::Bool),
+        ]
+    }
+
+    /// Any value, with keys of every kind, including containers.
+    fn value() -> impl Strategy<Value = Value> {
+        leaf().prop_recursive(3, 24, 4, |inner| {
+            prop_oneof![
+                vec(inner.clone(), 0..4).prop_map(Value::Array),
+                vec((inner.clone(), inner), 0..4).prop_map(unique_keys),
+            ]
+        })
+    }
+
+    /// A value buried under up to `MAX_DEPTH + 1` more levels, each an
+    /// array, a map's key or a map's value, so that both sides of the
+    /// depth limit come up.
+    fn deep() -> impl Strategy<Value = Value> {
+        (value(), vec(0..3u8, 0..=MAX_DEPTH + 1)).prop_map(|(v, layers)| {
+            layers.into_iter().fold(v, |v, layer| match layer {
+                0 => Value::Array(vec![v]),
+                1 => Value::Map(vec![(v, Value::Uint(0))]),
+                _ => Value::Map(vec![(Value::Uint(0), v)]),
+            })
+        })
+    }
+
+    fn unique_keys(entries: Vec<(Value, Value)>) -> Value {
+        let mut seen = Vec::new();
+        Value::Map(
+            entries
+                .into_iter()
+                .filter(|(k, _)| {
+                    let key = Writer::plain(k);
+                    let new = !seen.contains(&key);
+                    seen.push(key);
+                    new
+                })
+                .collect(),
+        )
+    }
+
+    /// Levels of nesting below the top item: what the decoder's depth
+    /// limit counts.
+    fn nesting(v: &Value) -> usize {
+        let below = match v {
+            Value::Array(items) => items.iter().map(nesting).max(),
+            Value::Map(entries) => entries
+                .iter()
+                .map(|(k, v)| nesting(k).max(nesting(v)))
+                .max(),
+            _ => None,
+        };
+        below.map_or(0, |n| n + 1)
+    }
+
+    /// `v` with every map's entries in the order of their keys' bytes.
+    fn sorted(v: &Value) -> Value {
+        match v {
+            Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+            Value::Map(entries) => {
+                let mut entries: Vec<(Value, Value)> = entries
+                    .iter()
+                    .map(|(k, v)| (sorted(k), sorted(v)))
+                    .collect();
+                entries.sort_by_key(|(k, _)| Writer::plain(k));
+                Value::Map(entries)
+            }
+            other => other.clone(),
+        }
+    }
+
+    /// One way of writing a value other than its deterministic form.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Twist {
+        /// A head one width longer than its argument needs.
+        LongHead,
+        /// A map's entries in descending key order.
+        Unsorted,
+        /// A map's first entry written twice.
+        Duplicate,
+        /// A string, array or map of indefinite length.
+        Indefinite,
+    }
+
+    /// An encoder written apart from the crate's, so that neither is
+    /// the other's oracle. It numbers the items it writes in order and
+    /// can write the one numbered `twist.1` another way.
+    struct Writer {
+        out: Vec<u8>,
+        next: usize,
+        twist: Option<(Twist, usize)>,
+        /// Which twist each item written could have taken.
+        could: Vec<(Twist, usize)>,
+    }
+
+    impl Writer {
+        fn new(twist: Option<(Twist, usize)>) -> Writer {
+            Writer {
+                out: Vec::new(),
+                next: 0,
+                twist,
+                could: Vec::new(),
+            }
+        }
+
+        fn plain(v: &Value) -> Vec<u8> {
+            let mut w = Writer::new(None);
+            w.item(v);
+            w.out
+        }
+
+        fn head(&mut self, major: u8, n: u64, long: bool) {
+            let shortest = match n {
+                0..=23 => 0,
+                24..=0xff => 1,
+                0x100..=0xffff => 2,
+                0x1_0000..=0xffff_ffff => 4,
+                _ => 8,
+            };
+            let width = match (long, shortest) {
+                (false, w) => w,
+                (true, 0) => 1,
+                (true, w) => w * 2,
+            };
+            let (ai, arg) = match width {
+                0 => (n as u8, &[][..]),
+                1 => (24, &n.to_be_bytes()[7..]),
+                2 => (25, &n.to_be_bytes()[6..]),
+                4 => (26, &n.to_be_bytes()[4..]),
+                _ => (27, &n.to_be_bytes()[..]),
+            };
+            self.out.push(major << 5 | ai);
+            self.out.extend_from_slice(arg);
+        }
+
+        fn item(&mut self, v: &Value) {
+            let me = self.next;
+            self.next += 1;
+            let twist = self.twist.filter(|&(_, at)| at == me).map(|(t, _)| t);
+            let long = twist == Some(Twist::LongHead);
+            let indefinite = twist == Some(Twist::Indefinite);
+            let arg = match v {
+                Value::Uint(n) => Some(*n),
+                Value::Bytes(b) => Some(b.len() as u64),
+                Value::Text(s) => Some(s.len() as u64),
+                Value::Array(items) => Some(items.len() as u64),
+                Value::Map(entries) => Some(entries.len() as u64),
+                Value::Bool(_) => None,
+            };
+            if arg.is_some_and(|n| n <= 0xffff_ffff) {
+                self.could.push((Twist::LongHead, me));
+            }
+            if !matches!(v, Value::Uint(_) | Value::Bool(_)) {
+                self.could.push((Twist::Indefinite, me));
+            }
+            if let Value::Map(entries) = v {
+                if !entries.is_empty() {
+                    self.could.push((Twist::Duplicate, me));
+                }
+                if entries.len() >= 2 {
+                    self.could.push((Twist::Unsorted, me));
+                }
+            }
+            match v {
+                Value::Uint(n) => self.head(0, *n, long),
+                Value::Bytes(b) => self.string(2, b, long, indefinite),
+                Value::Text(s) => self.string(3, s.as_bytes(), long, indefinite),
+                Value::Array(items) => {
+                    self.open(4, items.len(), long, indefinite);
+                    for item in items {
+                        self.item(item);
+                    }
+                    self.close(indefinite);
+                }
+                Value::Map(entries) => {
+                    let mut entries: Vec<&(Value, Value)> = entries.iter().collect();
+                    entries.sort_by_key(|(k, _)| Writer::plain(k));
+                    match twist {
+                        Some(Twist::Unsorted) => entries.reverse(),
+                        Some(Twist::Duplicate) => entries.insert(0, entries[0]),
+                        _ => {}
+                    }
+                    self.open(5, entries.len(), long, indefinite);
+                    for (k, v) in entries {
+                        self.item(k);
+                        self.item(v);
+                    }
+                    self.close(indefinite);
+                }
+                Value::Bool(b) => self.out.push(if *b { 0xf5 } else { 0xf4 }),
+            }
+        }
+
+        fn string(&mut self, major: u8, b: &[u8], long: bool, indefinite: bool) {
+            self.open(major, 0, false, indefinite);
+            self.head(major, b.len() as u64, long);
+            self.out.extend_from_slice(b);
+            self.close(indefinite);
+        }
+
+        fn open(&mut self, major: u8, n: usize, long: bool, indefinite: bool) {
+            if indefinite {
+                self.out.push(major << 5 | 31);
+            } else if major >= 4 {
+                self.head(major, n as u64, long);
+            }
+        }
+
+        fn close(&mut self, indefinite: bool) {
+            if indefinite {
+                self.out.push(0xff);
+            }
+        }
+    }
+
+    proptest! {
+        /// P1: one encoding, and back. The crate's encoder writes what
+        /// the independent one does (shortest heads, keys in bytewise
+        /// order), and decoding that gives the value with its maps so
+        /// ordered, or `TooDeep` past `MAX_DEPTH` levels. Cut short
+        /// anywhere, it is truncated.
+        #[test]
+        fn encodes_one_way_and_decodes_back(
+            v in deep(),
+            tail in vec(any::<u8>(), 0..4),
+            cut in any::<prop::sample::Index>(),
+        ) {
+            let bytes = Writer::plain(&v);
+            prop_assert_eq!(encode(&v), bytes.clone());
+            if nesting(&v) <= MAX_DEPTH {
+                prop_assert_eq!(decode_canonical(&bytes), Ok(sorted(&v)));
+                let padded = [bytes.as_slice(), &tail].concat();
+                prop_assert_eq!(item_len(&padded), Ok(bytes.len()));
+                let short = &bytes[..cut.index(bytes.len())];
+                prop_assert_eq!(decode_canonical(short), Err(CborError::Truncated));
+                prop_assert_eq!(item_len(short), Err(CborError::Truncated));
+            } else {
+                prop_assert_eq!(decode_canonical(&bytes), Err(CborError::TooDeep));
+            }
+        }
+
+        /// P2: every other byte form of a value is refused, with the
+        /// error for what makes it other.
+        #[test]
+        fn other_forms_are_refused(
+            v in value(),
+            twist in select(vec![Twist::LongHead, Twist::Unsorted, Twist::Duplicate, Twist::Indefinite]),
+            pick in any::<prop::sample::Index>(),
+            trailing in any::<u8>(),
+        ) {
+            let mut probe = Writer::new(None);
+            probe.item(&v);
+            let canonical = probe.out;
+            prop_assert_eq!(
+                decode_canonical(&[canonical.as_slice(), &[trailing]].concat()),
+                Err(CborError::Trailing)
+            );
+
+            let at: Vec<usize> = probe
+                .could
+                .iter()
+                .filter(|(t, _)| *t == twist)
+                .map(|&(_, at)| at)
+                .collect();
+            prop_assume!(!at.is_empty());
+            let mut w = Writer::new(Some((twist, *pick.get(&at))));
+            w.item(&v);
+            prop_assert_ne!(&w.out, &canonical);
+            let want = match twist {
+                // The first byte the two differ at is the indefinite head.
+                Twist::Indefinite => {
+                    let head = w.out.iter().zip(&canonical).position(|(a, b)| a != b);
+                    Err(CborError::Unsupported(w.out[head.unwrap()]))
+                }
+                _ => Err(CborError::NotCanonical),
+            };
+            prop_assert_eq!(decode_canonical(&w.out), want);
+        }
+    }
+}

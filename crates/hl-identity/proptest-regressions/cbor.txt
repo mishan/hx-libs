@@ -1,0 +1,12 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc aacdce0e825a245e58bf640279f93fee8397147d8754ee757767d17501037fbe # shrinks to v = Map([(Map([(Bytes([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Uint(0))]), Uint(0))]), tail = []
+cc 91faeb9b874b56996d788afaec59be92a45911aa822665ef3a19c0fa6bebe689 # shrinks to v = Array([Bytes([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])]), twist = LongHead, pick = Index(9223372036854775808), trailing = 0
+cc 8783956882f2e0191b5e93927160ad91abbf92133d968e58355432c3f93baf0b # shrinks to v = Array([Map([(Uint(0), Uint(0)), (Uint(23), Uint(0))])]), twist = Unsorted, pick = Index(0), trailing = 0
+cc 1df60ad6adaa6b52c854684ebeeecb879b9e8307c33ff13716cfdb94516fdf79 # shrinks to v = Array([Map([(Uint(0), Uint(0))])]), twist = Duplicate, pick = Index(0), trailing = 0
+cc 4e2e8959d031afe5c509005143b5ece6620f2a71571c62dc564e0c2ba13b63a0 # shrinks to v = Array([Array([Array([Array([Array([Array([Array([Array([Array([Array([])])])])])])])])])]), tail = []
+cc 640b6f46263291f43dc39f6e2204d1627ca44d321127cc60d2bba4515bc8d68f # shrinks to bytes = [250]

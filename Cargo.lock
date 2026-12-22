@@ -565,6 +565,7 @@ dependencies = [
  "hl-identity",
  "hmac",
  "hpke",
+ "proptest",
  "serde",
  "serde_json",
  "sha2",
