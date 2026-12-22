@@ -79,13 +79,12 @@ fn from_a_new_key_to_an_allow_and_its_revocation() {
     assert!(lines[1].ends_with("Z note=a\\u{a}allowed "));
 }
 
-/// Seconds since 1970, as `date` reads what was printed.
+/// Seconds since 1970, as SQLite reads what was printed.
 fn seconds(time: &str) -> u64 {
-    let date = Command::new("date")
-        .args(["-u", "+%s", "-d", time])
-        .output();
-    let text = String::from_utf8(date.unwrap().stdout).unwrap();
-    text.trim().parse().unwrap()
+    let sql = "SELECT unixepoch(?1)";
+    let memory = rusqlite::Connection::open_in_memory().unwrap();
+    let seconds: i64 = memory.query_row(sql, [time], |row| row.get(0)).unwrap();
+    seconds.try_into().unwrap()
 }
 
 #[test]
@@ -122,12 +121,10 @@ fn every_value_of_an_option_given_again_counts() {
     assert_eq!(whole.split(|b| *b == b'\n').count(), 33);
 
     // A disk that takes only the start of the list.
-    let script = format!(
-        "trap '' XFSZ; ulimit -f 1; exec {} revoked --db db > list",
-        env!("CARGO_BIN_EXE_hldel")
-    );
+    let script = "trap '' XFSZ; ulimit -f 1; exec \"$0\" revoked --db db > list";
     let mut shell = Command::new("sh");
-    shell.arg("-c").arg(script).current_dir(world.at());
+    shell.args(["-c", script, env!("CARGO_BIN_EXE_hldel")]);
+    shell.current_dir(world.at());
     assert_eq!(shell.output().unwrap().status.code(), Some(2));
     let list = fs::read(world.at().join("list")).unwrap();
     assert!(!list.is_empty() && list.len() < whole.len());
@@ -172,11 +169,10 @@ fn a_file_made_is_whole_and_new_or_not_there() {
 
         // A disk that takes no byte of it.
         let limited = |limit: &str| {
-            let binary = env!("CARGO_BIN_EXE_hldel");
-            let script =
-                format!("umask 022; trap '' XFSZ; ulimit -f {limit}; exec {binary} {line}");
+            let script = format!("umask 022; trap '' XFSZ; ulimit -f {limit}; exec \"$0\" {line}");
             let mut shell = Command::new("sh");
-            shell.arg("-c").arg(script).current_dir(world.at());
+            shell.args(["-c", &script, env!("CARGO_BIN_EXE_hldel")]);
+            shell.current_dir(world.at());
             Ran::new(shell.output().unwrap(), false)
         };
         let failed = limited("0");
