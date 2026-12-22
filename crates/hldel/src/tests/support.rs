@@ -34,7 +34,7 @@ impl Dir {
         Dir::within(&std::env::temp_dir())
     }
 
-    fn within(parent: &Path) -> Dir {
+    pub fn within(parent: &Path) -> Dir {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = parent.join(format!("hldel-test-{}-{n}", std::process::id()));
@@ -69,7 +69,7 @@ impl Dir {
         chmod(&self.0, 0o700).unwrap();
         let files = fs::read_dir(&self.0).unwrap();
         let mut all: BTreeMap<_, _> = files.map(|f| one(f.unwrap().path())).collect();
-        chmod(&self.0, state.0 & 0o777).unwrap();
+        chmod(&self.0, state.0 & 0o7777).unwrap();
         all.insert(path, state);
         all
     }

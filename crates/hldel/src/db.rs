@@ -15,7 +15,7 @@ use hl_identity::{Fingerprint, PublicKey};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 
 use crate::config::Config;
-use crate::{During, Error};
+use crate::{files, During, Error};
 
 const VERSION: i64 = 1;
 
@@ -424,10 +424,7 @@ fn init_syncing(
     clock: impl FnOnce() -> Result<u64, Error>,
     sync: SyncDir,
 ) -> Result<Fence, Error> {
-    let parent = match path.parent() {
-        Some(p) if p != Path::new("") => p,
-        _ => Path::new("."),
-    };
+    let parent = files::dir_of(path);
     let dir = fs::canonicalize(parent).during(parent.display())?;
     private(&dir, 0o700, rustix::process::geteuid().as_raw())?;
     let mut new = OpenOptions::new();
@@ -541,16 +538,17 @@ impl Database {
     }
 }
 
-/// Refuses what could hide or reorder text on the terminal that lists it:
+/// Whether it could hide or reorder text on the terminal that shows it:
 /// controls, line separators, and characters that only format. By number,
 /// since what std calls printable changes with the compiler.
+pub(crate) fn hides(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+}
+
 fn note_ok(note: &str) -> bool {
-    let hides = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
-    };
     note.len() <= NOTE_MAX_BYTES && !note.contains(hides)
 }
 

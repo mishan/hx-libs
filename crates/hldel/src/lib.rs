@@ -1,14 +1,16 @@
-//! What the `hldel` command is made of: the verifier's config, its
-//! database of seen requests and revocations, and [`decide`], which
+//! The `hldel` command, [`cli`], and what it is made of: the verifier's
+//! config, its database of seen requests and revocations, and [`decide`], which
 //! answers one request from both (`crates/hl-delegation/docs/delegation.md`
 //! §6). Unix only.
 
 #![forbid(unsafe_code)]
 
+pub mod cli;
 pub mod config;
 pub mod db;
 mod decide;
 mod files;
+mod time;
 
 // hl-delegation's own tests of a store. They name each other from the root.
 #[cfg(test)]
@@ -64,4 +66,20 @@ impl<T, E: fmt::Display> During<T> for Result<T, E> {
 pub fn system_clock() -> Result<u64, Error> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     Ok(now.during("the clock reads before 1970")?.as_secs())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(hex: &str) -> Option<[u8; 32]> {
+    // from_str_radix takes a sign, so the digits are checked first.
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut bytes = [0; 32];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(bytes)
 }
