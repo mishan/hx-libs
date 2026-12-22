@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use ed25519_dalek::SigningKey;
 use hl_identity::cbor::{self, Value};
 use hl_identity::registrar::{
-    DEVICE_EPOCH_DOMAIN, FREEZE_DOMAIN, REVOKE_ATTESTATION_DOMAIN, REVOKE_DEVICE_DOMAIN,
-    REVOKE_IDENTITY_DOMAIN, ROTATE_DOMAIN,
+    attestation_reason, device_reason, identity_reason, DEVICE_EPOCH_DOMAIN, FREEZE_DOMAIN,
+    REVOKE_ATTESTATION_DOMAIN, REVOKE_DEVICE_DOMAIN, REVOKE_IDENTITY_DOMAIN, ROTATE_DOMAIN,
 };
 use hl_identity::{
     attestation, caps, card, cert, handover, proof, Attestation, AttestationRevocation, Card,
@@ -351,7 +351,10 @@ proptest! {
     fn records_read_back(
         key in any::<[u8; 32]>(),
         (time, until) in (time(), time()).prop_map(|(a, b)| (a.min(b), a.max(b))),
-        reason in option::of(0..=2u64),
+        // Each kind's codes, up to the highest it defines.
+        device_reason in option::of(0..=device_reason::RETIRED),
+        identity_reason in option::of(0..=identity_reason::COMPROMISED),
+        attestation_reason in option::of(0..=attestation_reason::ABUSE),
         next in option::of(any::<[u8; 32]>()),
         host in registrar_host(),
         handle in handle(),
@@ -365,7 +368,7 @@ proptest! {
         let may_sign = signer.caps.is_none_or(|c| c & caps::MANAGE != 0)
             && (signer.issued..=signer.expires).contains(&time);
         let by_device = DeviceRevocation {
-            identity: id, device: key, time, until, reason,
+            identity: id, device: key, time, until, reason: device_reason,
             signer: Some(DeviceKey::from_seed(&DEV).public()),
             signer_cert: Some(signer.sign(&IdentityKey::from_seed(&ID))),
         };
@@ -378,16 +381,16 @@ proptest! {
         }
         let records = [
             Record::RevokeDevice(DeviceRevocation {
-                identity: id, device: key, time, until, reason,
+                identity: id, device: key, time, until, reason: device_reason,
                 signer: None, signer_cert: None,
             }),
-            Record::RevokeIdentity(IdentityRevocation { identity: id, time, reason }),
+            Record::RevokeIdentity(IdentityRevocation { identity: id, time, reason: identity_reason }),
             Record::Rotate(Rotation {
                 identity: id, successor: IdentityKey::from_seed(&SUCC).public(), time, next,
             }),
             Record::Freeze(Freeze { identity: key, registrar: host.clone(), frozen, time }),
             Record::RevokeAttestation(AttestationRevocation {
-                identity: key, registrar: host.clone(), handle, time, reason,
+                identity: key, registrar: host.clone(), handle, time, reason: attestation_reason,
             }),
             Record::DeviceEpoch(DeviceEpoch { identity: id, epoch, time }),
         ];
@@ -814,6 +817,10 @@ fn objects(r: &'static Reverse) -> BoxedStrategy<(u64, Vec<(Value, Value)>)> {
 /// bytes, less only the keys its version ignores: a parser laxer than its
 /// builder, past the signature, would accept objects nobody can write,
 /// and two encodings of one value.
+///
+/// Two kinds of map are not generated, as the spec doesn't yet give them
+/// one encoding: a present but empty array (`links: []`, and the same
+/// for `vouches` and `attestations`), and a card key that is not text.
 ///
 /// Each type is accepted in at least a quarter of its cases, so that
 /// refusals don't stand in for the property.
