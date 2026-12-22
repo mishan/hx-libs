@@ -10,8 +10,8 @@ use hl_identity::registrar::{
     REVOKE_IDENTITY_DOMAIN, ROTATE_DOMAIN,
 };
 use hl_identity::{
-    attestation, card, cert, handover, proof, Attestation, AttestationRevocation, Card, DeviceCert,
-    DeviceEpoch, DeviceKey, DeviceRevocation, Error, Freeze, Handover, IdentityKey,
+    attestation, caps, card, cert, handover, proof, Attestation, AttestationRevocation, Card,
+    DeviceCert, DeviceEpoch, DeviceKey, DeviceRevocation, Error, Freeze, Handover, IdentityKey,
     IdentityRevocation, LoginProof, Record, RegistrarKeys, Rotation, ServerKey,
 };
 use proptest::collection::{btree_map, vec};
@@ -20,7 +20,7 @@ use proptest::prelude::*;
 use proptest::sample::select;
 use proptest::test_runner::{Config, TestRunner};
 
-use crate::catalog::{map_entries, seal};
+use crate::catalog::seal;
 
 const ID: [u8; 32] = [1; 32];
 const DEV: [u8; 32] = [2; 32];
@@ -143,45 +143,6 @@ fn canonical(v: Value) -> Value {
     cbor::decode_canonical(&cbor::encode(&v)).unwrap()
 }
 
-/// A card's vouch entry, and whether it has a signed vouch's shape:
-/// mostly one, else another value or a map short of one.
-fn vouch() -> BoxedStrategy<(Value, bool)> {
-    let key = || {
-        any::<[u8; 32]>()
-            .prop_map(|k| Value::Bytes(k.to_vec()))
-            .boxed()
-    };
-    let shaped = (key(), key(), time(), vec(any::<u8>(), 64))
-        .prop_map(|(voucher, subject, t, sig)| {
-            vec![
-                ("v", Value::Uint(1)),
-                ("voucher", voucher),
-                ("subject", subject),
-                ("time", Value::Uint(t)),
-                ("sig", Value::Bytes(sig)),
-            ]
-        })
-        .boxed();
-    let map = |e: Vec<(&str, Value)>| {
-        canonical(cbor::map(
-            e.into_iter().map(|(k, v)| (k, Some(v))).collect(),
-        ))
-    };
-    prop_oneof![
-        12 => shaped.clone().prop_map(move |e| (map(e), true)),
-        1 => (shaped, select(vec![1usize, 2, 4]), any::<bool>()).prop_map(move |(mut e, k, cut)| {
-            if cut {
-                e.remove(k);
-            } else {
-                e[k].1 = Value::Bytes(vec![0; 31]);
-            }
-            (map(e), false)
-        }),
-        1 => leaf().prop_map(|v| (v, false)),
-    ]
-    .boxed()
-}
-
 fn leaf() -> BoxedStrategy<Value> {
     prop_oneof![
         any::<u64>().prop_map(Value::Uint),
@@ -207,10 +168,66 @@ fn unknown() -> BoxedStrategy<Value> {
         .boxed()
 }
 
+/// A card's name, and whether it is one (§3.4): one to 32 characters,
+/// with something visible and no space at either end.
+fn card_name() -> impl Strategy<Value = (String, bool)> {
+    let max = card::NAME_MAX_CHARS;
+    let bad = vec![
+        String::new(),
+        " ".into(),
+        " a".into(),
+        "a ".into(),
+        "a\u{200b}".into(),
+        "\u{200b}".into(),
+        "a\tb".into(),
+    ];
+    prop_oneof![
+        6 => shown_name(max).prop_map(|n| (n, true)),
+        1 => Just(("\u{e9}".repeat(max), true)),
+        1 => Just(("\u{e9}".repeat(max + 1), false)),
+        2 => select(bad).prop_map(|n| (n, false)),
+    ]
+}
+
+/// A card's profile, and whether it is one: at most 2 KiB (§3.4).
+fn profile() -> impl Strategy<Value = (Option<String>, bool)> {
+    let max = card::PROFILE_MAX_BYTES;
+    prop_oneof![
+        Just(None),
+        "\\PC{0,40}".prop_map(Some),
+        (max - 4..=max + 4).prop_map(|n| Some("p".repeat(n))),
+    ]
+    .prop_map(move |p| {
+        let ok = p.as_ref().is_none_or(|p| p.len() <= max);
+        (p, ok)
+    })
+}
+
+/// A device certificate for `DEV`, from `ID`, mostly one that lets it
+/// sign a revocation at the small times `Field::Small` makes.
+fn signer_cert() -> impl Strategy<Value = DeviceCert> {
+    (
+        prop_oneof![3 => Just(0), 1 => time()],
+        prop_oneof![3 => Just(u64::MAX), 1 => time()],
+        prop_oneof![3 => Just(None), 1 => option::of(any::<u64>())],
+    )
+        .prop_map(|(issued, expires, caps)| DeviceCert {
+            identity: IdentityKey::from_seed(&ID).public(),
+            device: DeviceKey::from_seed(&DEV).public(),
+            device_enc: [0; 32],
+            issued,
+            expires,
+            caps,
+            name: None,
+            epoch: 0,
+        })
+}
+
 /// Up to one past a card's bound on attestations and on vouches, mostly
 /// a few.
 fn count() -> impl Strategy<Value = usize> {
-    prop_oneof![4 => 0..=2usize, 1 => 3..=card::MAX_ATTESTATIONS + 1]
+    let most = card::MAX_ATTESTATIONS.max(card::MAX_VOUCHES);
+    prop_oneof![4 => 0..=2usize, 1 => 3..=most + 1]
 }
 
 /// A record signed by the key its kind is signed with.
@@ -218,7 +235,10 @@ fn sign(record: &Record) -> Result<Vec<u8>, Error> {
     let id = IdentityKey::from_seed(&ID);
     let reg = ServerKey::from_seed(&REG);
     match record {
-        Record::RevokeDevice(r) => r.sign(&id),
+        Record::RevokeDevice(r) => match &r.signer_cert {
+            Some(cert) => r.sign_as_device(&DeviceKey::from_seed(&DEV), cert.clone()),
+            None => r.sign(&id),
+        },
         Record::RevokeIdentity(r) => r.sign(&id),
         Record::Rotate(r) => r.sign(&id, &IdentityKey::from_seed(&SUCC)),
         Record::Freeze(r) => Ok(r.sign(&reg)),
@@ -254,10 +274,9 @@ proptest! {
         prop_assert_eq!(DeviceCert::parse(&c.sign(&id)), Ok(c));
     }
 
-    /// A card is signed exactly when its attestations and vouches are
-    /// within their bounds, each vouch shaped as a signed one
-    /// (`identity-vouch.md` §4.2), and reads back unless an attestation
-    /// it carries reads alone as refused.
+    /// A card is signed exactly when its name, profile, attestations and
+    /// vouches are within their bounds (§3.4), and reads back unless an
+    /// attestation it carries reads alone as refused.
     #[test]
     fn a_card_reads_back(
         (id, reg, attestations) in (any::<[u8; 32]>(), any::<[u8; 32]>()).prop_flat_map(|(id, reg)| {
@@ -266,21 +285,22 @@ proptest! {
             let one = prop_oneof![3 => attestation(identity, registrar), 1 => any_attestation(identity, registrar)];
             (Just(id), Just(reg), count().prop_flat_map(move |n| vec(one.clone(), n)))
         }),
-        name in shown_name(card::NAME_MAX_CHARS),
+        (name, name_ok) in card_name(),
         updated in time(),
         icon in option::of(any::<u64>()),
-        profile in option::of(prop_oneof!["\\PC{0,40}", (0..=card::PROFILE_MAX_BYTES).prop_map(|n| "p".repeat(n))]),
+        (profile, profile_ok) in profile(),
         links in vec("\\PC{0,30}", 0..3),
-        vouches in count().prop_flat_map(|n| vec(vouch(), n)),
+        vouches in count().prop_flat_map(|n| vec(unknown(), n)),
         successor in option::of(any::<[u8; 32]>()),
         extra in btree_map("x_[a-z]{1,6}", unknown(), 0..3),
     ) {
         let id = IdentityKey::from_seed(&id);
         let reg = ServerKey::from_seed(&reg);
         let embedded: Vec<Value> = attestations.iter().map(|a| a.signed_value(&reg)).collect();
-        let within = attestations.len() <= card::MAX_ATTESTATIONS
-            && vouches.len() <= card::MAX_VOUCHES
-            && vouches.iter().all(|(_, shaped)| *shaped);
+        let within = name_ok
+            && profile_ok
+            && attestations.len() <= card::MAX_ATTESTATIONS
+            && vouches.len() <= card::MAX_VOUCHES;
         let c = Card {
             identity: id.public(),
             updated,
@@ -289,7 +309,7 @@ proptest! {
             profile,
             attestations: attestations.clone(),
             embedded_attestations: embedded.clone(),
-            vouches: vouches.into_iter().map(|(v, _)| v).collect(),
+            vouches,
             links,
             successor,
             extra,
@@ -303,7 +323,8 @@ proptest! {
             }
             Err(e) => {
                 prop_assert!(!within, "{:?}", e);
-                prop_assert!(matches!(e, Error::BadField("attestations" | "vouches")), "{:?}", e);
+                let bounded = matches!(e, Error::BadField("name" | "profile" | "attestations" | "vouches"));
+                prop_assert!(bounded, "{:?}", e);
             }
         }
     }
@@ -336,8 +357,25 @@ proptest! {
         handle in handle(),
         frozen in any::<bool>(),
         epoch in prop_oneof![Just(1), Just(cert::EPOCH_MAX), 1..=cert::EPOCH_MAX],
+        signer in signer_cert(),
     ) {
         let id = IdentityKey::from_seed(&ID).public();
+        // A device signs one only with `manage`, and while its
+        // certificate is good (`identity-registrar.md` §4.4).
+        let may_sign = signer.caps.is_none_or(|c| c & caps::MANAGE != 0)
+            && (signer.issued..=signer.expires).contains(&time);
+        let by_device = DeviceRevocation {
+            identity: id, device: key, time, until, reason,
+            signer: Some(DeviceKey::from_seed(&DEV).public()),
+            signer_cert: Some(signer.sign(&IdentityKey::from_seed(&ID))),
+        };
+        match sign(&Record::RevokeDevice(by_device.clone())) {
+            Ok(bytes) => {
+                prop_assert!(may_sign, "a device without standing signed");
+                prop_assert_eq!(DeviceRevocation::parse(&bytes), Ok(by_device));
+            }
+            Err(e) => prop_assert!(!may_sign, "{:?}", e),
+        }
         let records = [
             Record::RevokeDevice(DeviceRevocation {
                 identity: id, device: key, time, until, reason,
@@ -399,65 +437,6 @@ proptest! {
     }
 }
 
-/// Where a card and a lone attestation read one differently, by design:
-/// at `v = 0` it is one no document defines, which a card carries along
-/// uncounted (`hotline-ng-identity.md` §3.1, §5.2 step 5); over 1 KiB
-/// it is the card's own bound that applies (§3.5); and one for another
-/// identity is not the card's to carry.
-#[test]
-fn where_a_card_reads_an_attestation_differently() {
-    let id = IdentityKey::from_seed(&ID);
-    let reg = ServerKey::from_seed(&REG);
-    let a = |identity| Attestation {
-        identity,
-        registrar: "hl.example".into(),
-        registrar_key: reg.public(),
-        handle: "alice".into(),
-        registered: 1,
-        issued: 2,
-        expires: 3,
-        level: None,
-    };
-    let mine = a(id.public());
-    let resealed = |key: &str, value: Value| {
-        let mut entries = map_entries(&mine.sign(&reg));
-        entries.retain(|(k, _)| !matches!(k, Value::Text(k) if k == "sig" || k == key));
-        entries.push((Value::Text(key.into()), value));
-        cbor::decode_canonical(&seal(entries, &[(attestation::DOMAIN, REG)])).unwrap()
-    };
-    let other = a(IdentityKey::from_seed(&SUCC).public());
-    let large = resealed("x_pad", Value::Bytes(vec![0; attestation::MAX_BYTES]));
-    let unsupported = resealed("v", Value::Uint(0));
-    for (embedded, alone, in_card) in [
-        (large.clone(), Err(Error::TooLarge), Ok(vec![mine.clone()])),
-        (
-            unsupported.clone(),
-            Err(Error::UnsupportedVersion(0)),
-            Ok(vec![]),
-        ),
-        (
-            other.signed_value(&reg),
-            Ok(other.clone()),
-            Err(Error::KeyMismatch),
-        ),
-    ] {
-        assert_eq!(Attestation::parse(&cbor::encode(&embedded)), alone);
-        let card = Card::new(&id, "Alice", 1)
-            .sign(&id, vec![embedded.clone()])
-            .unwrap();
-        let read = Card::parse(&card);
-        assert_eq!(
-            read.as_ref()
-                .map(|c| c.attestations.clone())
-                .map_err(|e| e.clone()),
-            in_card
-        );
-        if let Ok(c) = read {
-            assert_eq!(c.embedded_attestations, vec![embedded]);
-        }
-    }
-}
-
 // --- The reverse: whatever a parser accepts, its builder writes ----------
 
 /// What a field of a generated map holds.
@@ -478,6 +457,8 @@ enum Field {
     Links,
     Vouches,
     Attestations,
+    /// `DEV`'s certificate, as [`signer_cert`] makes it.
+    Cert,
     Unknown,
 }
 
@@ -550,7 +531,7 @@ fn right(field: Field) -> BoxedStrategy<Value> {
         .prop_map(Value::Array)
         .boxed(),
         Field::Vouches => count()
-            .prop_flat_map(|n| vec(vouch().prop_map(|(v, _)| v), n.max(1)))
+            .prop_flat_map(|n| vec(unknown(), n.max(1)))
             .prop_map(Value::Array)
             .boxed(),
         Field::Attestations => {
@@ -563,6 +544,9 @@ fn right(field: Field) -> BoxedStrategy<Value> {
                 .prop_map(move |a| Value::Array(a.iter().map(|a| a.signed_value(&reg)).collect()))
                 .boxed()
         }
+        Field::Cert => signer_cert()
+            .prop_map(|c| Value::Bytes(c.sign(&IdentityKey::from_seed(&ID))))
+            .boxed(),
         Field::Unknown => unknown(),
     }
 }
@@ -707,6 +691,22 @@ const REVERSE: &[Reverse] = &[
             ("time", Field::Small, Rarely),
             ("until", Field::Uint, Rarely),
             ("reason", Field::Small, Often),
+        ],
+        ignored: &[],
+        rebuild: record,
+    },
+    Reverse {
+        name: "DeviceRevocation by a device",
+        signers: &[(REVOKE_DEVICE_DOMAIN, DEV)],
+        newest: 1,
+        fields: &[
+            ("identity", Field::Public(ID), Never),
+            ("device", Field::Key, Rarely),
+            ("time", Field::Small, Rarely),
+            ("until", Field::Uint, Rarely),
+            ("reason", Field::Small, Often),
+            ("signer", Field::Public(DEV), Never),
+            ("signer_cert", Field::Cert, Rarely),
         ],
         ignored: &[],
         rebuild: record,

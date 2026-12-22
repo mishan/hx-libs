@@ -236,22 +236,29 @@ fn each_bound_is_where_it_says() {
     }
 }
 
-/// A sealed box is as long as a padded plaintext and its overhead, the
-/// largest included, and a reader refuses any other length before it
-/// opens one (`e2e-messages.md` §3.7).
+/// A sealed box is as long as a padded plaintext and its overhead, for
+/// each size a plaintext is padded to, and a reader refuses any other
+/// length before it opens one (`e2e-messages.md` §3.7).
 #[test]
 fn a_sealed_box_is_a_padded_size() {
-    let max = PAD_SIZES[PAD_SIZES.len() - 1] + OVERHEAD;
     let open = readers(Kind::Sealed).next().unwrap();
     let context = item("identity:sealed_message.sealed_hex");
     let read = |bytes: &[u8]| open.read(world(), &context.input(bytes, &[]));
-    for form in [SIGNED_BOX, DENIABLE_BOX] {
+    for (form, size) in [SIGNED_BOX, DENIABLE_BOX]
+        .into_iter()
+        .flat_map(|f| PAD_SIZES.map(|s| (f, s)))
+    {
+        let len = size + OVERHEAD;
         let sized = |n| [&[form][..], &vec![0; n - 1]].concat();
-        assert_eq!(sealed::check_len(form, max), Ok(()));
-        assert_eq!(read(&sized(max)), Err(Error::OpenFailed));
-        for n in [max - 1, max + 1] {
-            assert_eq!(sealed::check_len(form, n), Err(Error::BadField("padding")));
-            assert_eq!(read(&sized(n)), Err(Error::BadField("padding")));
+        assert_eq!(sealed::check_len(form, len), Ok(()), "{len}");
+        assert_eq!(read(&sized(len)), Err(Error::OpenFailed), "{len}");
+        for n in [len - 1, len + 1] {
+            assert_eq!(
+                sealed::check_len(form, n),
+                Err(Error::BadField("padding")),
+                "{n}"
+            );
+            assert_eq!(read(&sized(n)), Err(Error::BadField("padding")), "{n}");
         }
     }
 }
