@@ -6,3 +6,13 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Delegating narrow, revocable authority to agents over hl-identity: scopes, grants and their verification"
 publish = false
+
+[dependencies]
+hl-identity = { path = "../hl-identity" }
+sha2 = "0.10"
+
+[dev-dependencies]
+serde_json = "1"
+# Property tests. Without default features, which fork each case into a
+# process with a timeout: nothing here needs either.
+proptest = { version = "~1.11", default-features = false, features = ["std"] }
