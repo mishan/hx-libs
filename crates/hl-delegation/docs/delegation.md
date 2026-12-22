@@ -1,6 +1,7 @@
 # Delegation
 
 Status: draft. Sections are added as they are built; §3 is the first.
+They are built from the [v1 design](design-v1.md).
 
 hl-delegation lets a person give an agent narrow, short-lived, revocable
 authority over hl-identity: grants signed by the person, requests signed by

@@ -10,23 +10,28 @@ pub const VERSION: u64 = 1;
 
 /// A decoded, canonical map with its signature split out. Not yet
 /// verified — the caller knows which key applies.
-pub(crate) struct Envelope {
-    pub value: Value,
-    pub v: u64,
-    pub signed_bytes: Vec<u8>,
-    pub sig: [u8; 64],
+///
+/// Public, as [`SignedMap`](crate::SignedMap), so that a crate defining
+/// its own signed maps (hl-delegation) opens and verifies them exactly
+/// as this one does.
+pub struct Envelope {
+    pub(crate) value: Value,
+    pub(crate) v: u64,
+    pub(crate) signed_bytes: Vec<u8>,
+    pub(crate) sig: [u8; 64],
 }
 
 impl Envelope {
-    /// Decode and split. Checks canonical form, map-ness, `v`, and the
-    /// shape of `sig`; nothing else.
+    /// Decode and split. Checks canonical form, map-ness, that `v` is
+    /// exactly 1, and the shape of `sig`; nothing else. No size bound
+    /// either: a caller bounds the raw bytes before opening them.
     pub fn open(bytes: &[u8]) -> Result<Envelope, Error> {
         Self::open_upto(bytes, VERSION)
     }
 
     /// [`Envelope::open`] for a type that has had more than one version:
     /// any `v` from 1 to `newest` is read, and the caller reads `v`.
-    pub fn open_upto(bytes: &[u8], newest: u64) -> Result<Envelope, Error> {
+    pub(crate) fn open_upto(bytes: &[u8], newest: u64) -> Result<Envelope, Error> {
         let value = cbor::decode_canonical(bytes)?;
         Self::from_value_upto(value, newest)
     }
@@ -34,7 +39,7 @@ impl Envelope {
     /// Same as [`Envelope::open`] for a map already decoded as part of a
     /// larger object (attestations inside a card). The bytes are known
     /// canonical because the enclosing object was.
-    pub fn from_value(value: Value) -> Result<Envelope, Error> {
+    pub(crate) fn from_value(value: Value) -> Result<Envelope, Error> {
         Self::from_value_upto(value, VERSION)
     }
 
@@ -59,6 +64,21 @@ impl Envelope {
         })
     }
 
+    /// The value under a text key, `v` and `sig` included.
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.value.get(key)
+    }
+
+    /// Every key of the map, in canonical order, for a caller that
+    /// refuses keys it doesn't know. Not every key need be text.
+    pub fn keys(&self) -> impl Iterator<Item = &Value> {
+        let Value::Map(entries) = &self.value else {
+            unreachable!("an envelope is only made from a map")
+        };
+        entries.iter().map(|(k, _)| k)
+    }
+
+    /// `sig` over the map without it, by `public` under `domain`.
     pub fn verify(&self, public: &PublicKey, domain: &str) -> Result<(), Error> {
         verify_domain(public, domain, &self.signed_bytes, &self.sig)
     }

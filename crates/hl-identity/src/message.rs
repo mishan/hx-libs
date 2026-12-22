@@ -47,7 +47,33 @@ pub fn is_canonical(text: &str) -> bool {
 }
 
 /// The three signed objects, for the code they share.
-pub trait Object: Sized {
+///
+/// Sealed: [`Object::sign`] signs under the implementor's `DOMAIN`, so
+/// a type outside this crate could otherwise make a device key sign
+/// under a domain of its choosing.
+///
+/// ```compile_fail,E0277
+/// use hl_identity::cbor::Value;
+/// use hl_identity::message::{Object, Place};
+/// use hl_identity::{DeviceKey, Error};
+///
+/// struct Mine;
+/// impl Object for Mine {
+///     const DOMAIN: &'static str = "any/v1";
+///     type Texts<'a> = [&'a str; 0];
+///     const TEXT_KEYS: [&'static str; 0] = [];
+///     const WHOLE_MAX_BYTES: usize = 0;
+///     type Scope = ();
+///     fn id(&self) -> [u8; 16] { [0; 16] }
+///     fn sent(&self) -> u64 { 0 }
+///     fn cert(&self) -> &[u8] { &[] }
+///     fn unsigned(&self) -> Value { Value::Map(vec![]) }
+///     fn from_value(_: &Value, _: bool) -> Result<Self, Error> { Ok(Mine) }
+///     fn place(&self, _: &()) -> Place { Place::Unknown }
+/// }
+/// let _ = Mine.sign(&DeviceKey::from_seed(&[1; 32]));
+/// ```
+pub trait Object: Sized + private::Sealed {
     const DOMAIN: &'static str;
     /// The texts a detached form is carried beside, one per key of
     /// [`Object::TEXT_KEYS`], so a reader cannot hand over too few.
@@ -84,6 +110,13 @@ pub trait Object: Sized {
             device.sign(Self::DOMAIN, body)
         }))
     }
+}
+
+mod private {
+    pub trait Sealed {}
+    impl Sealed for super::PrivateMessage {}
+    impl Sealed for super::ChatLine {}
+    impl Sealed for super::Article {}
 }
 
 /// How an object's scope compares with where it is shown.

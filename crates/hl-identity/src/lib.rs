@@ -64,7 +64,7 @@ pub use registrar::{
     AttestationRevocation, DeviceEpoch, DeviceRevocation, Freeze, IdentityRevocation, ListKind,
     Record, RegisterRequest, RegistrarKeys, Rotation, SignedList, Stats,
 };
-pub use signed::VERSION;
+pub use signed::{Envelope as SignedMap, VERSION};
 pub use successor::SuccessorCode;
 
 /// What a server needs to know to check a login (§5.2, steps 1–3).
