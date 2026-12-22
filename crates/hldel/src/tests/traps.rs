@@ -178,6 +178,8 @@ fn a_database_mounted_by_itself_is_refused() {
             .unwrap()
     };
     if !own("mount --bind \"$1\" \"$1\"").status.success() {
+        let ci = std::env::var_os("CI").is_some();
+        assert!(!ci, "ci.yml lets this test make a mount, and it can't");
         eprintln!("SKIPPED: this user may not make a mount");
         return;
     }
