@@ -14,7 +14,7 @@ const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vectors/grant-vectors.j
 #[test]
 fn the_vector_file_is_what_the_generator_makes() {
     let made = common::vectors_json();
-    if std::env::var_os("HL_DELEGATION_WRITE_VECTORS").is_some() {
+    if std::env::var("HL_DELEGATION_WRITE_VECTORS").as_deref() == Ok("1") {
         // Renamed into place, so every_vector_holds, running alongside,
         // reads the old file or the new one, never a truncated one.
         let tmp = format!("{PATH}.tmp");

@@ -2,6 +2,7 @@ mod common;
 
 use common::{hex, issuer, other, precedence, refusals, term_refusals, unhex, Terms};
 use hl_delegation::grant::{Grant, GrantError};
+use hl_delegation::request::Request;
 use hl_identity::cbor::{self, Value};
 use hl_identity::envelope::Kdf;
 use hl_identity::friendship::Withdrawal;
@@ -15,6 +16,7 @@ use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 
 const GRANT_VECTORS: &str = include_str!("../vectors/grant-vectors.json");
+const REQUEST_VECTORS: &str = include_str!("../vectors/request-vectors.json");
 const IDENTITY_VECTORS: &str = include_str!("../../hl-identity/vectors/identity-test-vectors.json");
 
 #[test]
@@ -149,19 +151,40 @@ fn identity_byte_strings() -> Vec<Vec<u8>> {
     out
 }
 
-/// I4: no grant vector, valid or not, parses as an hl-identity object, and
-/// no byte string of the identity vectors parses as a grant.
+/// I4: no grant or request vector, valid or not, parses as the other or
+/// as an hl-identity object, and no byte string of the identity vectors
+/// parses as either.
 #[test]
-fn grants_and_identity_objects_are_never_confused() {
+fn grants_requests_and_identity_objects_are_never_confused() {
     let v: Json = serde_json::from_str(GRANT_VECTORS).unwrap();
     let grants: Vec<Vec<u8>> = ["valid", "refused"]
         .iter()
         .flat_map(|k| v[k].as_array().unwrap())
         .map(|g| unhex(g["grant_hex"].as_str().unwrap()))
         .collect();
+    let v: Json = serde_json::from_str(REQUEST_VECTORS).unwrap();
+    let requests: Vec<Vec<u8>> = v["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| unhex(r["request_hex"].as_str().unwrap()))
+        .collect();
     assert!(grants.iter().filter(|g| Grant::parse(g).is_ok()).count() >= 4);
-    let at = 1_800_000_000;
+    assert!(
+        requests
+            .iter()
+            .filter(|r| Request::parse(r).is_ok())
+            .count()
+            >= 20
+    );
     for g in &grants {
+        assert!(Request::parse(g).is_err(), "{} parses as a request", hex(g));
+    }
+    for r in &requests {
+        assert!(Grant::parse(r).is_err(), "{} parses as a grant", hex(r));
+    }
+    let at = 1_800_000_000;
+    for g in grants.iter().chain(&requests) {
         let parsed = [
             Card::parse(g).is_ok(),
             DeviceCert::parse(g).is_ok(),
@@ -202,5 +225,6 @@ fn grants_and_identity_objects_are_never_confused() {
     );
     for b in &objects {
         assert!(Grant::parse(b).is_err(), "{} parses as a grant", hex(b));
+        assert!(Request::parse(b).is_err(), "{} parses as a request", hex(b));
     }
 }

@@ -4,6 +4,8 @@
 
 #![allow(dead_code)]
 
+pub mod request;
+
 use hl_delegation::grant::{Grant, GrantError};
 use hl_delegation::scope::ScopeError;
 use hl_identity::cbor::{self, Value};
@@ -109,7 +111,7 @@ pub fn with(
     entries
 }
 
-fn text(k: &str) -> Value {
+pub fn text(k: &str) -> Value {
     Value::Text(k.into())
 }
 

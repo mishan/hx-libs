@@ -84,7 +84,13 @@ Vectors pin the step only, not the wording of `why`.
 `verify(request, payload, expected_action, config, revoked, now, seen:
 &mut impl SeenStore) -> Allowed { principal, agent, action, grant_hash }
 | Refused { step, why }`. The first failing check, in this order, is
-reported:
+reported. Steps 1-8 are `check(request, payload, expected_action,
+config, now) -> Result<Checked, Refused>` (slice 2), whose `Checked`
+only `check` makes; `verify` (slice 3) is `check` plus steps 9-10 and
+the only path to Allowed, so nothing is allowed before revocation and
+replay are checked. `Config::new` refuses an audience id not of the
+§1 form, a duplicate root, and a root scope that doesn't parse. A request `aud` outside its grammar is a
+field type, refused at step 1.
 1. Request: size; canonical form; `v`; no unknown keys; field types;
    `action` parses as a concrete action; signature by `agent`.
 2. `aud` equals the verifier's; `body == SHA-256(payload)`; `action`
