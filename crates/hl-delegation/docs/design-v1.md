@@ -87,7 +87,9 @@ reported:
    equals `expected_action`.
 3. `now - 600 <= time <= now + 120` (saturating arithmetic).
 4. Grant (from `grant`): size; canonical form; `v`; no unknown keys;
-   field types; every scope parses; signature by `issuer`.
+   field types; every scope parses; each field's bounds and order as in
+   2.1, `nbf < exp` and `exp - nbf <= 604800` among them; `agent` is not
+   `issuer`; signature by `issuer`.
 5. `issuer` is a root key; grant `agent` equals request `agent`; the
    verifier's audience is in the grant's `aud`.
 6. `nbf <= now + 120` and `now < exp` (saturating).
@@ -101,10 +103,12 @@ A failure at any step leaves the seen store unchanged.
 
 ## 5. Inputs that fail closed
 - The revocation file: one entry a line, `grant <64 lowercase hex>` or
-  `key <fingerprint>`; `#` comments and blank lines allowed; empty means
-  nothing revoked.
+  `key <fingerprint>`; `#` comments and blank lines allowed; its last
+  line is `end`, with nothing after it. A file of only `end` revokes
+  nothing; a file without it is refused, so a truncated list (to zero
+  bytes, or at a line boundary) never reads as a shorter one.
 - The identities file: one fingerprint a line (the operator copies
-  hxd's `revoked_identities` into it), same comment rules.
+  hxd's `revoked_identities` into it), same comment and `end` rules.
 - Config, revocation, identities or seen file missing, unreadable,
   truncated or with any bad line: every request is refused. A duplicate
   root is a config error.
@@ -146,9 +150,11 @@ in its `allowed` line; the caller acts only on bytes with that hash.
 - I4 Confusion: a grant never verifies as a request or as any
   hl-identity object, and the reverse; `seal_delegation_grant` has no
   way to sign an hl-identity domain.
-- I5 Monotone: removing a scope from the grant or root, narrowing a
-  root, adding any revocation entry, removing an audience, or moving
-  `now` past `exp` or before `nbf` never turns Refused into Allowed.
+- I5 Monotone: removing a scope from a root, narrowing a root, adding
+  any revocation entry, removing an audience, or moving `now` past `exp`
+  or before `nbf` never turns Refused into Allowed. Removing a scope
+  from the grant is not monotone: step 7 refuses a grant with any scope
+  its root doesn't contain, so a narrower grant can be Allowed.
 - I6 A refusal changes nothing, and an allow records: the seen store is
   unchanged after any Refused; after Allowed the entry is there and the
   same request is refused; a seen-store error is Refused.
@@ -168,7 +174,8 @@ in its `allowed` line; the caller acts only on bytes with that hash.
 `keygen-agent`, `grant`, `request`, and `verify --aud ID --config FILE
 --revoked FILE --identities FILE --seen FILE --payload FILE --action A
 < request`. Prints `allowed principal=<fp> agent=<fp> action=<a>
-grant=<hex>` (exit 0), `refused step=<n> <why>` (exit 1), or an error
+grant=<hex> body=<hex>` (exit 0; `body` is the SHA-256 of the payload
+bytes it verified), `refused step=<n> <why>` (exit 1), or an error
 (exit 2). A caller allows only on exit 0 with an `allowed` line.
 
 ## 9. Why no Quint model
