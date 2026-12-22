@@ -1,0 +1,13 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d44ba7abe67b08ff463228b3a789c38332359acee8f0273a521ae3920bebefe7 # shrinks to bytes = [89, 2], pick = Index(0)
+cc bb2906156fd838e0a642686a67031d47a58ed6cb0785cbdd159bacd23d1d8887 # shrinks to pick = Index(0), edits = [(Index(5526554904674116679), 25, 0)]
+cc a4255f29332a4b6431f2e84fe2a8b0b732b0d1ec06155e50474b607d6570c985 # shrinks to pick = Index(17320225351650953045), cut = Index(11177476281951126615)
+cc 1de77982c25ebde69e200af8065ff6d6a8fdfbd532d32c294d23967571ed58be # shrinks to bytes = [26], pick = Index(0)
+cc 46b8c6fac148ef1c0d3250480c33a052b4f3a2bd6703e05dd59a25f069d3482b # shrinks to pick = Index(140814840257324822), edits = [(Index(12755727285011923990), 0, 3)]
+cc 2ed874509d86bc46e20833abaa2f478a58b47320d8a87d8b2a3df2d6a349c125 # shrinks to pick = Index(9774021113681926603), edits = [(Index(9738382658201996793), 0, 3)]
+cc 50eeaa2647d24859e453c73a39db82d8855d02c6b04d9adda4f4cd09491e1593 # shrinks to pick = Index(11150643805749803589), cut = Index(18075955248107349574)
