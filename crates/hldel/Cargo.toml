@@ -4,10 +4,11 @@ name = "hldel"
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-description = "What the hldel command is made of: the verifier's config, and its database of seen requests and revocations"
+description = "The hldel command: signs an agent's grants and requests, and decides each request once"
 publish = false
 
 [dependencies]
+getrandom = "0.2"
 hl-delegation = { path = "../hl-delegation" }
 hl-identity = { path = "../hl-identity" }
 # SQLite built in, so every verifier of a database runs the one these tests ran.
