@@ -195,3 +195,9 @@ impl Action {
         })
     }
 }
+
+impl fmt::Display for Action {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}:{}", self.service, self.action, self.resource)
+    }
+}

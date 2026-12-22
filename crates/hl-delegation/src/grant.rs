@@ -22,7 +22,9 @@ pub(crate) const GRANT_MAX_LIFETIME: u64 = 604_800;
 const AUD_MAX_ENTRIES: usize = 4;
 const AUD_MAX_BYTES: usize = 128;
 const SCOPES_MAX_ENTRIES: usize = 8;
-const FIELDS: [&str; 8] = ["agent", "aud", "exp", "issuer", "nbf", "scopes", "sig", "v"];
+/// Every key of the field table, `sig` and `v` included; a grant with any
+/// other key is refused.
+pub const FIELDS: [&str; 8] = ["agent", "aud", "exp", "issuer", "nbf", "scopes", "sig", "v"];
 
 /// Why a grant was refused: the first check it failed, in the order of
 /// `docs/delegation.md` §2.1.
@@ -91,7 +93,7 @@ pub struct Grant {
 }
 
 /// 1 to 128 bytes of `[A-Za-z0-9.-]`.
-fn audience_ok(a: &str) -> bool {
+pub(crate) fn audience_ok(a: &str) -> bool {
     (1..=AUD_MAX_BYTES).contains(&a.len())
         && a.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')

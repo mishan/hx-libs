@@ -1,6 +1,7 @@
 # Delegation
 
-Status: draft. Sections are added as they are built: §2.1 and §3 so far.
+Status: draft. Sections are added as they are built: §2, §3 and §4 so
+far, §4 without revocation and replay.
 They are built from the [v1 design](design-v1.md).
 
 hl-delegation lets a person give an agent narrow, short-lived, revocable
@@ -53,6 +54,33 @@ A grant is named by SHA-256 of its exact bytes, `sig` included. The
 signer refuses whatever a reader would refuse; it never sorts or trims
 what it was given. `vectors/grant-vectors.json` holds valid grants and
 refused ones, each with the check it fails.
+
+### 2.2 Request
+
+An agent's ask to perform one concrete action under a grant it carries.
+Signed under `hl-delegation/request/v1` by the agent's key
+(`hl_identity::AgentKey`, which signs in no other domain); at most 5120
+bytes. That one domain is a guarantee of the type, not of the key: like
+every key type, `AgentKey` hands out its `seed()`, and whoever holds the
+seed can sign anything with it.
+
+| field | type | meaning |
+|---|---|---|
+| `agent` | bstr 32 | the agent's public key |
+| `aud` | tstr | the verifier's audience id, in the grammar of a grant's `aud` entries |
+| `action` | tstr | one concrete action (§3) |
+| `body` | bstr 32 | SHA-256 of the payload |
+| `time` | uint | Unix seconds when signed |
+| `id` | bstr 16 | random, for replay detection |
+| `grant` | bstr | the grant's exact bytes |
+| `v`, `sig` | | as above |
+
+A request is refused for the first check it fails, in this order: size;
+canonical form, `v` and the shape of `sig`; unknown keys; each field in
+the table's order, its type and then its grammar; the signature by
+`agent`. The grant inside is not read until §4's step 4.
+`vectors/request-vectors.json` holds requests with the configuration
+each is checked under, and the step that decides it.
 
 ## 3. Scopes
 
@@ -108,3 +136,32 @@ covers too. It is decided segment by segment:
 Anything else is not contained. Containment is decided by these rules
 alone, so it is sound by construction. A narrower grant must show, for
 each of its scopes, a scope of its parent that contains it.
+
+## 4. Checking a request
+
+`check(request, payload, expected_action, config, now)` runs steps 1 to 8
+below and reports the first that fails, as `Refused { step, why }`;
+vectors pin the step, not the wording of `why`. A config is an audience
+id and roots, each a principal's identity key with the scopes it may
+grant. The audience id is `<name>.<fingerprint>`: the operator's key
+fingerprint as hl-identity displays it (52 lowercase Crockford base32
+characters), after a name, the whole in the request `aud` grammar, so
+two deployments never share one. A config with any other audience id,
+a root listed twice, or a scope that doesn't parse is refused when it
+is built.
+
+1. The request, as §2.2.
+2. Its `aud` is the verifier's; `body` is SHA-256 of the payload;
+   `action` equals the one the service's adapter derived from it.
+3. `now - 600 <= time <= now + 120`, saturating.
+4. The grant, as §2.1.
+5. Its `issuer` is a root; its `agent` is the request's; its `aud`
+   holds the verifier's.
+6. `nbf <= now + 120` and `now < exp`, saturating.
+7. Each grant scope is contained (§3.3) by a scope of that same root.
+8. A grant scope covers (§3.2) the action.
+
+What passes is `Checked`: the principal, agent, action, grant name, and
+the request's `id` and `time`. It is not an allow. `verify` is `check`
+followed by the revocation lists and the seen store (steps 9 and 10),
+and only it answers Allowed.
