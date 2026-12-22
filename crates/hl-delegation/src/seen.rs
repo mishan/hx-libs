@@ -7,8 +7,8 @@ use std::fmt;
 use hl_identity::PublicKey;
 
 /// How long after its `time` a request is held, seconds: the 600 s
-/// window, the 120 s skew, and a margin.
-const HELD_FOR: u64 = 600 + 120 + 300;
+/// window, the 120 s skew, and a margin. Every store uses this one.
+pub const HELD_FOR: u64 = 600 + 120 + 300;
 
 /// A record of allowed requests, for one audience.
 ///
@@ -28,6 +28,8 @@ const HELD_FOR: u64 = 600 + 120 + 300;
 /// - An entry may be dropped only once `now` is past its `time` + 1020,
 ///   and from then on an insert whose `time` is at or before the mark is
 ///   an error, whatever `now` reads.
+/// - It may refuse a request because it is full, as an error that changes
+///   nothing, but never drops an entry early to make room.
 /// - A store that can't be read, or may be incomplete, is an error, never
 ///   an empty store.
 pub trait SeenStore {

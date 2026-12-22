@@ -12,7 +12,7 @@ use crate::grant::audience_ok;
 use crate::scope::{Action, ScopeError};
 
 /// Checked on the raw bytes, before decoding.
-pub(crate) const REQUEST_MAX_BYTES: usize = 5120;
+pub const REQUEST_MAX_BYTES: usize = 5120;
 
 /// Every key of the field table, `sig` and `v` included; a request with
 /// any other key is refused.

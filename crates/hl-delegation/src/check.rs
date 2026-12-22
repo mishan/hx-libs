@@ -15,7 +15,7 @@ use crate::request::{Request, RequestError};
 use crate::scope::{Action, Scope, ScopeError};
 
 /// Clock skew allowed between agent and verifier, seconds.
-const SKEW: u64 = 120;
+pub const SKEW: u64 = 120;
 /// How old a request may be, seconds.
 const MAX_AGE: u64 = 600;
 

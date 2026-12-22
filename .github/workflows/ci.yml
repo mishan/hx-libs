@@ -50,6 +50,11 @@ jobs:
           cargo clippy --workspace --all-targets --locked --features hxsession/hope -- -D warnings
           cargo clippy --workspace --all-targets --locked --features hxsession/zstd -- -D warnings
 
+      # Ubuntu denies an unprivileged user namespace, which hldel's test of a
+      # mounted database makes its mount in.
+      - name: Allow user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Tests
         run: |
           cargo test --workspace --locked
@@ -90,6 +95,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.85
 
       - uses: Swatinem/rust-cache@v2
+
+      # Ubuntu denies an unprivileged user namespace, which hldel's test of a
+      # mounted database makes its mount in.
+      - name: Allow user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Tests on the MSRV
         run: |

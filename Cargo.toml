@@ -9,6 +9,7 @@ members = [
     "crates/hxsession",
     "crates/hl-identity",
     "crates/hl-delegation",
+    "crates/hldel",
 ]
 
 [workspace.package]

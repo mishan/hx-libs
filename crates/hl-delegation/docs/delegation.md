@@ -1,6 +1,6 @@
 # Delegation
 
-Status: draft. Sections are added as they are built: §2 to §5 so far.
+Status: draft. Sections are added as they are built: §2 to §6 so far.
 They are built from the [v1 design](design-v1.md).
 
 hl-delegation lets a person give an agent narrow, short-lived, revocable
@@ -176,6 +176,34 @@ store itself failed while writing (§5).
 at hand. What it passes is `Checked`, which is not an allow, and which
 `verify` does not accept: it runs those steps itself.
 
+### 4.1 A word for each reason
+
+A program that answers in one line, as `hldel` does, names the step and
+the reason by these words. Step 10's `mark` and `limit` are §5's two
+errors that are decisions; a store that fails decides nothing, so it has
+no word.
+
+| step | word | refused because |
+|---|---|---|
+| 1 | `request` | it is malformed, or not signed by its agent |
+| 2 | `audience` | it is for another verifier |
+| 2 | `body` | the payload is not the one signed for |
+| 2 | `action` | the action is not the one derived from the payload |
+| 3 | `time` | it was signed too long ago, or too far ahead |
+| 4 | `grant` | the grant is malformed, or not signed by its issuer |
+| 5 | `not-a-root` | the grant's issuer is not a root |
+| 5 | `agent` | the grant is for another agent |
+| 5 | `grant-audience` | the grant is not for this verifier |
+| 6 | `window` | the grant is not in force now |
+| 7 | `containment` | the grant reaches past its root's scopes |
+| 8 | `covering` | no scope of the grant covers the action |
+| 9 | `grant-revoked` | the grant is revoked |
+| 9 | `principal-revoked` | the principal's key is revoked |
+| 9 | `agent-revoked` | the agent's key is revoked |
+| 10 | `replay` | it was already allowed |
+| 10 | `mark` | it is too old for the store to know whether it was allowed |
+| 10 | `limit` | its agent has too many requests held |
+
 ## 5. The seen store
 
 One store serves one audience, and every verifier for that audience uses it.
@@ -192,6 +220,10 @@ skew and a margin of 300 s.
   no longer known;
 - else true, having dropped what is due, raised `pruned_through` to the
   newest of it, and recorded the request.
+
+A store may also refuse, as an error that changes nothing, when it is
+full. It never drops an entry early to make room, which would allow a
+replay.
 
 Inserts, from any process and for any requests, take effect one at a
 time, each on the state the last one left. Before the answer is true, the
@@ -226,3 +258,42 @@ reaches it.
 `MemoryStore` keeps this in memory, so it is durable only as long as its
 process: a verifier restarted with an empty one allows replays of recent
 requests. It is for tests.
+
+## 6. `hldel`'s config and database
+
+The `hldel` crate keeps a verifier's state in two files.
+
+The config is TOML, at most 1 MiB, written by a person:
+
+```toml
+audience = "builds.<operator fingerprint>"
+
+[[root]]
+key = "<the principal's public key, 64 hex digits>"
+scopes = ["queue:build.run:acme/*"]
+```
+
+Any other key, a missing one, a root listed twice, or an audience or scope
+that doesn't parse is an error, and so is a config that its group or others
+can write. With no `[[root]]` every request is refused.
+
+The database is one SQLite file on a local disk, 0600, in a directory that
+is 0700, both owned by the user the verifier runs as. Whoever can write that
+directory's parent can put another in its place, so only that user or root
+should. For a container, mount the directory, never the file: a file mounted
+by itself is refused on Linux.
+
+The database holds the audience it serves, `pruned_through`, the requests
+seen and what is revoked: grants by name and keys by fingerprint, each with
+when and an optional note. Making it, or fencing it after a restore, sets
+`pruned_through` to at least 120 s past the clock, so what was allowed
+before is refused for good. It holds at most 1,000 requests of any one
+agent, and is full for that agent until some are due to go.
+
+A decision runs steps 1 to 8 once without the lock, only to turn bad
+requests away, then takes the lock, reads the clock again, loads what is
+revoked and runs every step. The lock is held until the commit; the
+directory is synced after it, before the answer. A file that is missing,
+damaged, another audience's or open to other users is an error, which is not
+a refusal: nothing was decided.
+[The design](design-v1.md) §5 says what is checked, and why.
