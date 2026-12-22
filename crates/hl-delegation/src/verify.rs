@@ -89,8 +89,9 @@ impl Allowed {
 
 /// Every step of `docs/delegation.md` §4, refusing at the first that
 /// fails. `expected_action` is what the service's adapter derived from
-/// `payload`. A refusal leaves `seen` unchanged; an allow is recorded in
-/// it, so the same request is refused from then on.
+/// `payload`. An allow is recorded in `seen`, so the same request is
+/// refused from then on. A refusal leaves `seen` unchanged, unless the
+/// store itself failed while writing (see [`SeenStore`]).
 pub fn verify(
     request: &[u8],
     payload: &[u8],

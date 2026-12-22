@@ -111,7 +111,8 @@ field type, refused at step 1.
    is listed (entries carry no time).
 10. `seen.insert_if_absent(agent, id, time, now)`: false -> Refused
     (replay); an error -> Refused. Only after this is the answer Allowed.
-A failure at any step leaves the seen store unchanged.
+A failure at any step leaves the seen store unchanged, unless the store
+itself failed while writing (section 6).
 
 ## 5. Inputs that fail closed
 - The revocation file: one entry a line, `grant <64 lowercase hex>` or
@@ -144,12 +145,30 @@ window, the 120 s skew, 300 s margin; saturating). The store keeps
    and has `time` at or below it: an error;
 4. prunes, raises `pruned_through` and records the entry: true.
 
-False and an error change nothing, `pruned_through` included. A replay
-of a pruned request carries its original `time`, so it is refused
-however the clock moves. A valid request's `time` is at least
-`now - 600`, and what was pruned was older than `now - 1020`, so a clock
-stepped back by up to 420 s after a prune refuses no valid request. A
-torn or corrupt seen file is refused, never read as empty.
+Every verifier for an audience uses the same store. Inserts, from any
+process and for any requests, take effect one at a time, each on the
+state the last one left. Before the answer is true, the entry, what it
+dropped and `pruned_through` are all durable; after a crash at any point,
+no entry is missing unless `pruned_through` covers its `time`. False
+changes nothing, `pruned_through` included, nor does an error found
+before writing. If a write fails and can't be undone, the answer is an
+error and the store holds its old state or the whole new one, never a
+drop without its mark; the request may then be refused as a replay.
+
+A replay of a pruned request carries its original `time`, so it is refused
+however the clock moves. A valid request's `time` is at least `now - 600`,
+and what was pruned was older than `now - 1020`, so a clock stepped back by
+up to 420 s after a prune refuses no valid request.
+
+A clock that jumps far ahead and is then corrected refuses valid
+requests, for a time that depends on what was inserted meanwhile. Inserts
+that dropped only requests from before the jump: until the clock passes
+the newest of those, which is soon. A request recorded at the false time
+and later pruned there: until the clock reaches that false time. Deleting
+the store to recover is unsafe: requests still in their window can be
+replayed, as can ones signed at the false time once the clock reaches it.
+
+A torn or corrupt seen file is refused, never read as empty.
 
 The CLI reads the payload once, hashes those bytes, and prints the hash
 in its `allowed` line; the caller acts only on bytes with that hash.
@@ -176,16 +195,25 @@ in its `allowed` line; the caller acts only on bytes with that hash.
 - I4 Confusion: a grant never verifies as a request or as any
   hl-identity object, and the reverse; `seal_delegation_grant` has no
   way to sign an hl-identity domain.
-- I5 Monotone: removing a scope from a root, narrowing a root, adding
-  any revocation entry, or removing an audience never turns Refused into
-  Allowed; and any `now` with `now >= exp` or `now + 120 < nbf` is
-  Refused. (Moving `now` in general isn't monotone: step 3's window can
-  refuse at one `now` and pass at an earlier one.) Removing a scope
-  from the grant is not monotone: step 7 refuses a grant with any scope
-  its root doesn't contain, so a narrower grant can be Allowed.
+- I5 Monotone: for one request, `now` and seen-store state, and a config
+  that loads, removing a root, removing a scope from a root, narrowing a
+  root's scope, or adding any revocation entry never turns Refused into
+  Allowed. Nor does removing an audience from a grant that passes step 4,
+  with grant and request re-signed and otherwise unchanged, if a revocation
+  of the old grant's hash is carried to the new one: the new grant has
+  another name, so a revocation by hash doesn't follow it, though one by key
+  does. The limits matter: a malformed grant can become well formed, as when
+  a fifth audience is removed; and across a sequence a narrower verifier
+  records and prunes less, so a later request can meet a different store.
+  Any `now` with `now >= exp` or `now + 120 < nbf` is Refused. (Moving `now`
+  in general isn't monotone: step 3's window can refuse at one `now` and
+  pass at an earlier one.) Removing a scope from the grant is not monotone:
+  step 7 refuses a grant with any scope its root doesn't contain, so a
+  narrower grant can be Allowed.
 - I6 A refusal changes nothing, and an allow records: the seen store is
-  unchanged after any Refused; after Allowed the entry is there and the
-  same request is refused; a seen-store error is Refused.
+  unchanged after any Refused, but for a write that failed (section 6);
+  after Allowed the entry is there and the same request is refused; a
+  seen-store error is Refused.
 - I7 No hidden order: the answer doesn't depend on the order of roots,
   a root's scopes, or revocation entries.
 - I8 Replay (slice 4): N separate `hldel verify` processes on one seen

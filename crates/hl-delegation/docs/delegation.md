@@ -168,8 +168,9 @@ is built.
     refused, for different reasons.
 
 What passes is `Allowed`: the principal, agent, action and grant name.
-Only `verify` makes one. A refusal at any step leaves the seen store
-unchanged, and a request that was allowed is refused from then on.
+Only `verify` makes one. A request that was allowed is refused from then
+on. A refusal at any step leaves the seen store unchanged, unless the
+store itself failed while writing (§5).
 
 `check` is steps 1 to 8 alone, for a caller with neither list nor store
 at hand. What it passes is `Checked`, which is not an allow, and which
@@ -177,10 +178,11 @@ at hand. What it passes is `Checked`, which is not an allow, and which
 
 ## 5. The seen store
 
-One store serves one audience. It holds the `agent`, `id` and `time` of
-each request allowed, and `pruned_through`, the newest `time` of any it
-has since dropped. An entry is due to go once `now > time + 1020`
-(saturating): the 600 s window, the 120 s skew and a margin of 300 s.
+One store serves one audience, and every verifier for that audience uses it.
+It holds the `agent`, `id` and `time` of each request allowed, and
+`pruned_through`, the newest `time` of any it has since dropped. An entry is
+due to go once `now > time + 1020` (saturating): the 600 s window, the 120 s
+skew and a margin of 300 s.
 
 `insert_if_absent(agent, id, time, now)` answers:
 
@@ -191,14 +193,32 @@ has since dropped. An entry is due to go once `now > time + 1020`
 - else true, having dropped what is due, raised `pruned_through` to the
   newest of it, and recorded the request.
 
-The insert is atomic, the entry is durable before the answer is true,
-and false or an error changes nothing. `pruned_through` never goes down.
+Inserts, from any process and for any requests, take effect one at a
+time, each on the state the last one left. Before the answer is true, the
+entry, what it dropped and `pruned_through` are all durable; after a crash
+at any point, no entry is missing unless `pruned_through` covers its
+`time`. False changes nothing, nor does an error found before writing. If
+a write fails and can't be undone, the answer is an error and the store
+holds its old state or the whole new one, never a drop without its mark;
+the request may then be refused as a replay. `pruned_through` never goes
+down.
 
 A replay carries its request's own `time`, so once the entry is dropped
 the replay is an error whatever the clock reads. A valid request is at
 most 600 s old, so a clock stepped back by up to 420 s after entries were
-dropped refuses none. One that jumps far ahead and back may refuse every
-request until it passes `pruned_through` again.
+dropped refuses none.
+
+A clock that jumps far ahead and is then corrected refuses valid
+requests, for a time that depends on what was inserted meanwhile:
+
+- if inserts dropped only requests from before the jump, until the clock
+  passes the newest of those, which is soon;
+- if a request recorded at the false time was itself dropped, until the
+  clock reaches that false time.
+
+Deleting the store to recover is unsafe: requests still in their window
+can be replayed, as can ones signed at the false time once the clock
+reaches it.
 
 `MemoryStore` keeps this in memory, so it is durable only as long as its
 process: a verifier restarted with an empty one allows replays of recent

@@ -15,16 +15,19 @@ const HELD_FOR: u64 = 600 + 120 + 300;
 /// Replay protection rests on what an implementation keeps of this
 /// contract:
 ///
-/// - `insert_if_absent` is atomic: of any number of concurrent calls for
-///   one (`agent`, `id`), in any process sharing the store, at most one
-///   returns true.
-/// - The entry is durable before it returns true: a crash straight after
-///   does not lose it.
-/// - False and an error change nothing: no entry is added or pruned, and
-///   no mark moves.
+/// - Every verifier for the audience uses the same store. Calls on it,
+///   from any process and for any requests, take effect one at a time,
+///   each on the state the last one left.
+/// - Before it returns true, the entry, what it dropped and the mark (the
+///   newest `time` ever dropped) are all durable. After a crash at any
+///   point, no entry is missing unless the mark covers its `time`.
+/// - False changes nothing, nor does an error found before writing. If
+///   a write fails and can't be undone, the answer is an error and the
+///   store holds its old state or the whole new one, never a drop without
+///   its mark; the request may then be refused as a replay.
 /// - An entry may be dropped only once `now` is past its `time` + 1020,
-///   and from then on an insert whose `time` is at or before a dropped
-///   entry's is an error, whatever `now` reads.
+///   and from then on an insert whose `time` is at or before the mark is
+///   an error, whatever `now` reads.
 /// - A store that can't be read, or may be incomplete, is an error, never
 ///   an empty store.
 pub trait SeenStore {
