@@ -122,9 +122,10 @@ fn a_killed_process_leaves_no_allowed_request_allowable() {
         dir.init();
         let journal = dir.0.join("db-journal");
         let mut asking = child("ask on and on", &dir.db()).start();
-        let until = |there: bool| {
+        let mut until = |there: bool| {
             let started = Instant::now();
-            while journal.exists() != there {
+            // A machine this slow may let it finish between two looks.
+            while journal.exists() != there && asking.try_wait().unwrap().is_none() {
                 assert!(started.elapsed() < Duration::from_secs(20));
             }
         };

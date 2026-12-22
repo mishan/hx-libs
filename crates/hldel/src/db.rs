@@ -465,7 +465,8 @@ pub fn fence(
     Database::open(path)?.fence(until, clock)
 }
 
-/// Revokes all of `what` or, on an error, none. Returns the database's
+/// Revokes all of `what` or none. After an error it may be either, since the
+/// sync after the commit can fail: revoke them again. Returns the database's
 /// audience and, for each, whether it was new; one that wasn't keeps its
 /// first time and note.
 pub fn revoke(
