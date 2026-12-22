@@ -160,13 +160,14 @@ however the clock moves. A valid request's `time` is at least `now - 600`,
 and what was pruned was older than `now - 1020`, so a clock stepped back by
 up to 420 s after a prune refuses no valid request.
 
-A clock that jumps far ahead and is then corrected refuses valid
-requests, for a time that depends on what was inserted meanwhile. Inserts
-that dropped only requests from before the jump: until the clock passes
-the newest of those, which is soon. A request recorded at the false time
-and later pruned there: until the clock reaches that false time. Deleting
-the store to recover is unsafe: requests still in their window can be
-replayed, as can ones signed at the false time once the clock reaches it.
+A clock that jumps far ahead and is then corrected can refuse valid
+requests: any whose `time` is not after the mark, so those signed before
+then must be signed again. Newly signed ones pass once the clock is past
+the mark. If inserts dropped only requests from before the jump, that is
+soon; if a request recorded at the false time was itself pruned, it is
+when the clock passes that false time. Deleting the store to
+recover is unsafe: requests still in their window can be replayed, as can
+ones signed at the false time once the clock reaches it.
 
 A torn or corrupt seen file is refused, never read as empty.
 

@@ -208,13 +208,16 @@ the replay is an error whatever the clock reads. A valid request is at
 most 600 s old, so a clock stepped back by up to 420 s after entries were
 dropped refuses none.
 
-A clock that jumps far ahead and is then corrected refuses valid
-requests, for a time that depends on what was inserted meanwhile:
+A clock that jumps far ahead and is then corrected can refuse valid
+requests: any whose `time` is not after `pruned_through`. How soon a newly
+signed one passes depends on what was inserted meanwhile:
 
-- if inserts dropped only requests from before the jump, until the clock
+- if inserts dropped only requests from before the jump, once the clock
   passes the newest of those, which is soon;
-- if a request recorded at the false time was itself dropped, until the
-  clock reaches that false time.
+- if a request recorded at the false time was itself dropped, once the
+  clock passes that false time.
+
+Requests signed before then stay refused, so they must be signed again.
 
 Deleting the store to recover is unsafe: requests still in their window
 can be replayed, as can ones signed at the false time once the clock
