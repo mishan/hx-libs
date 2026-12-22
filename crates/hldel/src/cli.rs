@@ -114,14 +114,15 @@ fn keygen_agent(args: &Args) -> Result<Said, Error> {
 }
 
 fn grant(args: &Args) -> Result<Said, Error> {
-    let (key, out) = (args.path("--identity-key")?, args.path("--out")?);
+    let (key, out) = ("--identity-key", args.path("--out")?);
+    let key_file = args.path(key)?;
     let agent = args::hex("--agent", args.text("--agent")?.as_ref())?;
     let (aud, scopes) = (args.texts("--aud")?, args.texts("--scope")?);
     let days = match args.text_if_given("--days")?.unwrap_or("7").as_bytes() {
         [n @ b'1'..=b'7'] => u64::from(n - b'0'),
         _ => return Err(Error::new("--days is not 1 to 7")),
     };
-    let key = IdentityKey::from_seed(&files::read_key(key)?);
+    let key = IdentityKey::from_seed(&files::read_key(key, key_file)?);
     let now = system_clock()?;
     let grant = Grant::sign(&key, &agent, &aud, &scopes, now, now + days * 86400);
     let grant = grant.map_err(Error::new)?;
@@ -131,10 +132,11 @@ fn grant(args: &Args) -> Result<Said, Error> {
 }
 
 fn request(args: &Args) -> Result<Said, Error> {
-    let (key, grant) = (args.path("--agent-key")?, args.path("--grant-file")?);
+    let (key, grant) = ("--agent-key", args.path("--grant-file")?);
+    let key_file = args.path(key)?;
     let (aud, action) = (args.text("--aud")?, action(args)?);
     let payload = args.path("--payload")?;
-    let key = AgentKey::from_seed(&files::read_key(key)?);
+    let key = AgentKey::from_seed(&files::read_key(key, key_file)?);
     let bytes = files::read(files::open(grant)?, grant, REQUEST_MAX_BYTES as u64)?;
     // The verifier's to judge, but another file named here by mistake, such
     // as a key, would be sent to it.
@@ -205,12 +207,9 @@ fn revoke(args: &Args) -> Result<Said, Error> {
     let (audience, new) = db::revoke(db, &what, note, system_clock)?;
     let mut said = format!("audience={audience}\n");
     for (what, new) in what.iter().zip(new) {
-        if let Revocation::Grant(hash) = what {
-            let hash = hex(hash);
-            complain(format!("grant {hash} was not checked against any grant"));
-        }
-        let new = if new { "new" } else { "already revoked" };
-        said += &format!("{} {new}\n", named(what));
+        let (what, new) = (named(what), if new { "new" } else { "already revoked" });
+        complain(format!("{what} was not checked: nothing here knows of it"));
+        said += &format!("{what} {new}\n");
     }
     done(said)
 }

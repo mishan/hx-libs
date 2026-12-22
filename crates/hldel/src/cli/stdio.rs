@@ -11,27 +11,27 @@ use rustix::fs::{fcntl_getfl, OFlags};
 
 use crate::{db, During, Error};
 
-fn file(stream: impl AsFd) -> io::Result<File> {
-    Ok(stream.as_fd().try_clone_to_owned()?.into())
+/// Refuses one that was closed. By now it is /dev/null, which would read as
+/// an empty request or lose an answer in silence: Rust opens that in its
+/// place, to read and write, which `< /dev/null` and `> /dev/null` don't.
+fn file(name: &str, stream: impl AsFd) -> Result<File, Error> {
+    let file: File = stream.as_fd().try_clone_to_owned().during(name)?.into();
+    let meta = file.metadata().during(name)?;
+    let null = meta.file_type().is_char_device()
+        && fs::metadata("/dev/null").is_ok_and(|null| null.rdev() == meta.rdev());
+    let flags = fcntl_getfl(&file).during(name)?;
+    match null && flags.contains(OFlags::RDWR) {
+        true => Err(Error(format!("{name} is closed"))),
+        false => Ok(file),
+    }
 }
 
 pub(super) fn stdin() -> Result<File, Error> {
-    file(io::stdin()).during("stdin")
+    file("stdin", io::stdin())
 }
 
-/// Refuses one that was closed. By now it is /dev/null, where an answer
-/// would be lost in silence: Rust opens that in its place, to read and
-/// write, which `> /dev/null` doesn't.
 pub(super) fn stdout() -> Result<File, Error> {
-    let out = file(io::stdout()).during("stdout")?;
-    let meta = out.metadata().during("stdout")?;
-    let null = meta.file_type().is_char_device()
-        && fs::metadata("/dev/null").is_ok_and(|null| null.rdev() == meta.rdev());
-    let flags = fcntl_getfl(&out).during("stdout")?;
-    match null && flags.contains(OFlags::RDWR) {
-        true => Err(Error::new("stdout is closed")),
-        false => Ok(out),
-    }
+    file("stdout", io::stdout())
 }
 
 pub(super) fn say(mut out: File, bytes: &[u8]) -> Result<(), Error> {

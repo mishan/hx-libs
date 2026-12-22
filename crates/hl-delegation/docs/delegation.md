@@ -324,7 +324,8 @@ what revokes it. Several `--aud` or `--scope` are given in byte order, as
 `LC_ALL=C sort` puts them, since a grant holds exactly what was typed.
 
 A key file must be its user's alone: `chmod 600`, and owned by whoever
-runs the command.
+runs the command. If `keygen-agent` exits 2 but left a file, delete it and
+run it again: nothing else prints a key's public half.
 
 ### 7.2 The verifier
 
@@ -349,24 +350,32 @@ requester said it was. `verify` prints one line, or none:
 - `allowed principal=<fp> agent=<fp> grant=<hex> body=<hex> action=<a>`,
   exit 0;
 - `refused step=<n> reason=<word>`, exit 1, with a word of §4.1;
-- nothing, exit 2: it could not decide, or could not say so.
+- nothing, or part of a line, exit 2: it could not decide, or could not
+  say so.
 
 **Before acting, a caller checks all of these:**
 
 1. the exit status is 0;
 2. stdout is exactly one whole line, newline included, that starts
    `allowed `;
-3. the bytes it is about to act on have the SHA-256 that `body` gives.
-   The file may have changed since it was read.
+3. the bytes it derived `--action` from, and the bytes it is about to act
+   on, both have the SHA-256 that `body` gives. Take `body` as the fifth
+   word of the line: `action` comes last because it may hold `body=` too.
+
+The simplest way to keep the third is to read the payload once, into a file
+the requester can't write, and to derive, verify and act from that. A file
+the requester can still change may be one thing when the action is derived
+from it and another when `verify` reads it.
 
 Nothing on stderr is a decision, and none of it should reach the
 requester. After an exit 2 the same request may be sent again. If the
 answer to that is `replay`, it was allowed once and perhaps not acted on:
 the agent signs a new request, as it does for `mark`.
 
-`verify` refuses to start with stdout closed. It knows that by finding
-/dev/null open both to read and to write, so a caller that opens it so
-itself is refused too; `> /dev/null` is not.
+Every command refuses to start with stdout closed, and `verify` with stdin
+closed. They know that by finding /dev/null open both to read and to write,
+so a caller that opens it so itself, as Python's `subprocess.DEVNULL` does,
+is refused too; `> /dev/null` is not.
 
 ### 7.3 Revoking
 
@@ -379,8 +388,8 @@ hldel revoked --db state/db
 `--key` takes the fingerprint of an agent's or a principal's key, and both
 options may be repeated. A verify that starts after `revoke` exits 0 can't
 use what it revoked. After an exit 2 they may be revoked or not: run it
-again until it exits 0. The database keeps no list of grants, so `revoke`
-can't tell a mistyped hash from a right one, and says so.
+again until it exits 0. Nothing here knows which grants and keys exist, so
+`revoke` can't tell a mistyped one from a right one, and says so.
 
 Revoking a grant doesn't stop its issuer from signing another, and nothing
 un-revokes. To stop an agent, revoke its key. To stop a principal, revoke

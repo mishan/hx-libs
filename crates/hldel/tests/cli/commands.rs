@@ -62,6 +62,7 @@ fn from_a_new_key_to_an_allow_and_its_revocation() {
         format!("grant={grant} already revoked"),
     ];
     assert_eq!(lines, both, "in the order given");
+    assert_eq!(again.err.matches("not checked").count(), 2, "{}", again.err);
     let told = world.ask(&request());
     assert_eq!(told.said(), "grant-revoked");
 
@@ -224,6 +225,9 @@ fn a_key_not_the_users_alone_or_not_a_key_signs_nothing_and_is_not_shown() {
     );
     refused("as a config", &VERIFY.replace("config --db", "bad --db"));
     refused("as an argument", &format!("fence --db db {seed}"));
+    refused("as a key's file", &grant.replace("bad", &seed));
+    refused("as a key's file", &request.replace("bad", &seed));
+    refused("in an option", &format!("fence --db db --key={seed}"));
     refused("as a hash", &format!("revoke --db db --grant-hash {seed}0"));
     did(world.at(), &grant);
     assert!(!did(world.at(), &request).out.is_empty());

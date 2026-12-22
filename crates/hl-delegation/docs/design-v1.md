@@ -267,7 +267,8 @@ insert on a spent store value is an error; the limit has its own test. The
 refuse, as an error that changes nothing, when it is full.
 
 The CLI reads the payload once, hashes those bytes, and prints the hash
-in its `allowed` line; the caller acts only on bytes with that hash.
+in its `allowed` line; the caller derives the action from, and acts on,
+only bytes with that hash.
 
 ## 7. Invariants and generic checks
 - I1 Reference oracle: a reference checker written from this document
@@ -362,13 +363,14 @@ for a while, take its root out of the config instead.
   schema, the database's audience, a clock before 1970, its arguments.
 
 The line is written whole and flushed, and both are checked before exit 0. If
-that fails after the commit, it exits 2 and the request is spent. What else
-there is to say goes to stderr, each line starting `hldel: ` with control
-characters escaped, and none of it should reach the requester. A caller
-allows only on exit 0 with exactly one whole line that starts `allowed `,
-and acts only on bytes whose hash is `body`. After an exit 2 it may send the
-same request again. `replay` means allowed once before, not acted on: then,
-as for `mark`, the agent signs a new one.
+that fails after the commit, it exits 2, perhaps with part of the line out,
+and the request is spent. What else there is to say goes to stderr, each line
+starting `hldel: ` with control characters escaped, and none of it should
+reach the requester. A caller allows only on exit 0 with exactly one whole
+line that starts `allowed `, and both derives the action from and acts only
+on bytes whose hash is `body`. After an exit 2 it may send the same request
+again. `replay` means allowed once before, not acted on: then, as for `mark`,
+the agent signs a new one.
 
 ## 9. Why no Quint model
 `verify` is a pure function of its parameters plus one atomic insert;

@@ -226,6 +226,7 @@ fn an_answer_that_is_not_taken_is_an_error() {
         ("1< /dev/null", 2, "replay"),
         // Seen before anything is decided.
         (">&-", 2, "allowed"),
+        ("<&-", 2, "allowed"),
     ] {
         let request = world.request();
         let mut shell = hldel(world.at(), &[]);

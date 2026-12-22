@@ -1,5 +1,6 @@
 //! Every file but the database. Each is read whole and closed, or made new.
 
+use std::fmt::Display;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -18,22 +19,29 @@ const KEY_MAX_BYTES: u64 = 128;
 /// writer would hold this up for good, and only then asking what it is, so
 /// that nothing can be put in its place between.
 pub(crate) fn open(path: &Path) -> Result<File, Error> {
-    let name = path.display();
+    open_as(path, &path.display())
+}
+
+/// [`open`], with what to call the file in an error.
+fn open_as(path: &Path, name: &impl Display) -> Result<File, Error> {
     let mut options = OpenOptions::new();
     options
         .read(true)
         .custom_flags(OFlags::NONBLOCK.bits() as i32);
-    let file = options.open(path).during(&name)?;
-    match file.metadata().during(&name)?.is_file() {
+    let file = options.open(path).during(name)?;
+    match file.metadata().during(name)?.is_file() {
         true => Ok(file),
         false => Err(Error::new(format!("{name}: not a regular file"))),
     }
 }
 
 pub(crate) fn read(file: File, path: &Path, max: u64) -> Result<Vec<u8>, Error> {
-    let name = path.display();
+    read_as(file, &path.display(), max)
+}
+
+fn read_as(file: File, name: &impl Display, max: u64) -> Result<Vec<u8>, Error> {
     let mut bytes = vec![];
-    file.take(max + 1).read_to_end(&mut bytes).during(&name)?;
+    file.take(max + 1).read_to_end(&mut bytes).during(name)?;
     if bytes.len() as u64 > max {
         return Err(Error::new(format!("{name}: over {max} bytes")));
     }
@@ -56,19 +64,20 @@ pub fn read_request(from: impl Read) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
-/// The seed of a key, from a file that is this user's alone. No error says
-/// anything of what the file holds.
-pub(crate) fn read_key(path: &Path) -> Result<[u8; 32], Error> {
-    let wrong = |what: &str| Error(format!("{}: {what}", path.display()));
-    let file = open(path)?;
-    let meta = file.metadata().during(path.display())?;
+/// The seed of a key, from a file that is this user's alone. An error gives
+/// the option and neither the file's text nor its path, which may be a seed
+/// put where its file's name belongs.
+pub(crate) fn read_key(option: &str, path: &Path) -> Result<[u8; 32], Error> {
+    let wrong = |what: &str| Error(format!("{option}: {what}"));
+    let file = open_as(path, &option)?;
+    let meta = file.metadata().during(option)?;
     if meta.uid() != rustix::process::geteuid().as_raw() {
         return Err(wrong("owned by another user"));
     }
     if meta.mode() & 0o077 != 0 {
         return Err(wrong("others than its owner can use it"));
     }
-    let bytes = read(file, path, KEY_MAX_BYTES)?;
+    let bytes = read_as(file, &option, KEY_MAX_BYTES)?;
     let seed = std::str::from_utf8(&bytes).ok().map(str::trim);
     let seed = seed.and_then(unhex);
     seed.ok_or_else(|| wrong("not a key, which is 64 hex digits"))

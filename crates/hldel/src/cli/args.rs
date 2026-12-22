@@ -33,8 +33,9 @@ impl Args {
             }
             let named = |k: &&str| word == k.trim_end_matches("...");
             let Some(option) = known.split(' ').find(named) else {
-                let what = format!("unknown option {}", word.to_string_lossy());
-                return Err(Error(what));
+                let word = word.to_string_lossy();
+                let name = word.split('=').next().unwrap_or_default();
+                return Err(Error(format!("unknown option {name}")));
             };
             let name = option.trim_end_matches("...");
             if name == option && args.one(name).is_ok() {
