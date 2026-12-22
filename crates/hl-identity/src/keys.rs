@@ -123,6 +123,10 @@ pub(crate) fn fresh_seed() -> Zeroizing<[u8; 32]> {
 /// by this crate, and hl-delegation shares this spelling.
 pub const DELEGATION_GRANT_DOMAIN: &str = "hl-delegation/grant/v1";
 
+/// The domain an [`AgentKey`] signs a delegation request under, its only
+/// one; fixed here for the same reason as [`DELEGATION_GRANT_DOMAIN`].
+pub const DELEGATION_REQUEST_DOMAIN: &str = "hl-delegation/request/v1";
+
 /// Sign `bytes` under `domain` with an Ed25519 key.
 ///
 /// The keys' `sign` methods that take a domain are crate-private, so a
@@ -216,16 +220,7 @@ impl IdentityKey {
     /// [`DELEGATION_GRANT_DOMAIN`] and no other, and encode it with its
     /// `sig`.
     pub fn seal_delegation_grant(&self, unsigned: Value) -> Result<Vec<u8>, Error> {
-        if !matches!(unsigned, Value::Map(_)) {
-            return Err(Error::NotAMap);
-        }
-        // A second `sig` would make bytes no reader opens, signed anyway.
-        if unsigned.get("sig").is_some() {
-            return Err(Error::BadField("sig"));
-        }
-        Ok(signed::seal(unsigned, |body| {
-            self.sign(DELEGATION_GRANT_DOMAIN, body)
-        }))
+        seal_unsigned(unsigned, |body| self.sign(DELEGATION_GRANT_DOMAIN, body))
     }
 }
 
@@ -294,6 +289,62 @@ impl fmt::Debug for DeviceKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "DeviceKey({})", self.fingerprint())
     }
+}
+
+/// An agent's key (hl-delegation's `docs/delegation.md`): a plain Ed25519
+/// key that acts for a person under a grant. It signs delegation requests
+/// and nothing else, so it has no method that takes a domain:
+///
+/// ```compile_fail,E0599
+/// hl_identity::AgentKey::from_seed(&[1; 32]).sign("any/v1", b"");
+/// ```
+pub struct AgentKey {
+    signing: SigningKey,
+}
+
+impl AgentKey {
+    pub fn generate() -> Self {
+        Self::from_seed(&fresh_seed())
+    }
+
+    pub fn from_seed(seed: &[u8; 32]) -> Self {
+        AgentKey {
+            signing: SigningKey::from_bytes(seed),
+        }
+    }
+
+    pub fn seed(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(self.signing.to_bytes())
+    }
+
+    pub fn public(&self) -> PublicKey {
+        self.signing.verifying_key().to_bytes()
+    }
+
+    /// [`IdentityKey::seal_delegation_grant`] for a request: signs under
+    /// [`DELEGATION_REQUEST_DOMAIN`] and no other.
+    pub fn seal_delegation_request(&self, unsigned: Value) -> Result<Vec<u8>, Error> {
+        seal_unsigned(unsigned, |body| {
+            sign_domain(&self.signing, DELEGATION_REQUEST_DOMAIN, body)
+        })
+    }
+}
+
+impl fmt::Debug for AgentKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "AgentKey({})", Fingerprint::of(&self.public()))
+    }
+}
+
+fn seal_unsigned(unsigned: Value, sign: impl FnOnce(&[u8]) -> [u8; 64]) -> Result<Vec<u8>, Error> {
+    if !matches!(unsigned, Value::Map(_)) {
+        return Err(Error::NotAMap);
+    }
+    // A second `sig` would make bytes no reader opens, signed anyway.
+    if unsigned.get("sig").is_some() {
+        return Err(Error::BadField("sig"));
+    }
+    Ok(signed::seal(unsigned, sign))
 }
 
 /// A registrar's or server's signing key. Same primitive as the identity

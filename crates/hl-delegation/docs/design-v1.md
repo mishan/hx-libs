@@ -32,9 +32,13 @@ allowed to ask for.
 hl-identity gains `IdentityKey::seal_delegation_grant(unsigned map)`,
 which signs the map under `hl-delegation/grant/v1` only and returns it
 sealed with its `sig`; no other domain reaches the identity key through
-it (identity keys never sign requests). It also makes its signed-map
-envelope public (`hl_identity::SignedMap`: `open`, `get`, `keys`,
-`verify`), so hl-delegation copies neither.
+it (identity keys never sign requests). It also gains `AgentKey`, a
+plain Ed25519 key whose one signing method,
+`seal_delegation_request(unsigned map)`, signs under
+`hl-delegation/request/v1` only, so every domain a key reaches is fixed
+by hl-identity and hl-delegation signs nothing itself. It also makes
+its signed-map envelope public (`hl_identity::SignedMap`: `open`, `get`,
+`keys`, `verify`), so hl-delegation copies neither.
 
 ## 2. Objects
 Canonical CBOR maps (hl-identity's codec), `v` = 1, `sig` (bstr 64) over
@@ -135,12 +139,14 @@ in its `allowed` line; the caller acts only on bytes with that hash.
 ## 7. Invariants and generic checks
 - I1 Reference oracle: a reference checker written from this document
   alone (it may use hl-identity's codec, not hl-delegation's types),
-  deciding containment by enumerating a universe built from the
-  generated scopes: each literal, each `p`, `p` plus a character, a
-  sibling sharing `p`'s first bytes, and nested prefixes drawn from a
-  shared pool. A generator of requests, grants and configs with
-  independent fields; `verify` must agree on every case, with at least
-  20% allowed and 20% refused per run.
+  deciding containment by enumerating, for each pair of scopes it
+  compares, a universe built from that pair: each literal; each `p`,
+  `p` with either of two segments added, and `p` plus a character (a
+  sibling sharing `p`'s first bytes); and two names neither scope
+  uses. The generator draws scopes from a shared pool of nested
+  prefixes, so pairs are related. A generator of requests, grants and
+  configs with independent fields; `check` must agree on every case,
+  with at least 20% allowed and 20% refused per run.
 - I2 Per-check refusal: from a request shown Allowed in the same test,
   each check (listed one by one, about 30) broken alone is refused at
   its step.

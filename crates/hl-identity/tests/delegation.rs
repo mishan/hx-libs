@@ -1,9 +1,10 @@
 //! What hl-delegation takes from this crate: the identity key's grant
-//! seal, and the signed map its objects are opened with.
+//! seal, the agent key's request seal, and the signed map its objects
+//! are opened with.
 
 use hl_identity::cbor::{self, map, Value};
-use hl_identity::keys::DELEGATION_GRANT_DOMAIN;
-use hl_identity::{Error, IdentityKey, SignedMap};
+use hl_identity::keys::{DELEGATION_GRANT_DOMAIN, DELEGATION_REQUEST_DOMAIN};
+use hl_identity::{AgentKey, Error, IdentityKey, SignedMap};
 use serde_json::Value as Json;
 
 const VECTORS: &str = include_str!("../vectors/identity-test-vectors.json");
@@ -15,9 +16,8 @@ fn unhex(s: &str) -> Vec<u8> {
         .collect()
 }
 
-/// Every `pub const ...DOMAIN: &str` in this crate's source but the
-/// grant's own, read from the source so a domain added later is checked
-/// without being listed.
+/// Every `pub const ...DOMAIN: &str` in this crate's source, read from
+/// the source so a domain added later is checked without being listed.
 fn exported_domains() -> Vec<String> {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut domains = Vec::new();
@@ -27,10 +27,7 @@ fn exported_domains() -> Vec<String> {
             .lines()
         {
             let line = line.trim();
-            if line.starts_with("pub const ")
-                && line.contains("DOMAIN: &str = \"")
-                && !line.starts_with("pub const DELEGATION_GRANT_DOMAIN:")
-            {
+            if line.starts_with("pub const ") && line.contains("DOMAIN: &str = \"") {
                 let literal = line.split('"').nth(1).unwrap();
                 domains.push(literal.to_owned());
             }
@@ -39,55 +36,73 @@ fn exported_domains() -> Vec<String> {
     domains
 }
 
-#[test]
-fn a_sealed_grant_verifies_under_the_grant_domain_only() {
-    let key = IdentityKey::from_seed(&[1; 32]);
-    let unsigned = map(vec![
-        ("v", Some(Value::Uint(1))),
-        ("scopes", Some(Value::Text("a:b:c".into()))),
-    ]);
-    let bytes = key.seal_delegation_grant(unsigned.clone()).unwrap();
-    let decoded = cbor::decode_canonical(&bytes).unwrap();
-    assert_eq!(
-        cbor::encode(&decoded.without("sig")),
-        cbor::encode(&unsigned)
-    );
-    let grant = SignedMap::open(&bytes).unwrap();
-    assert_eq!(grant.verify(&key.public(), DELEGATION_GRANT_DOMAIN), Ok(()));
+type Seal = Box<dyn Fn(Value) -> Result<Vec<u8>, Error>>;
 
+/// Each key type's delegation seal, with its domain and public key.
+fn seals() -> Vec<(Seal, &'static str, [u8; 32])> {
+    let identity = IdentityKey::from_seed(&[1; 32]);
+    let agent = AgentKey::from_seed(&[1; 32]);
+    let (ip, ap) = (identity.public(), agent.public());
+    vec![
+        (
+            Box::new(move |m| identity.seal_delegation_grant(m)),
+            DELEGATION_GRANT_DOMAIN,
+            ip,
+        ),
+        (
+            Box::new(move |m| agent.seal_delegation_request(m)),
+            DELEGATION_REQUEST_DOMAIN,
+            ap,
+        ),
+    ]
+}
+
+#[test]
+fn a_delegation_seal_verifies_under_its_own_domain_only() {
     let domains = exported_domains();
-    assert!(domains.len() >= 25, "only {} domains found", domains.len());
-    for domain in domains
-        .iter()
-        .map(String::as_str)
-        .chain(["", "hl-delegation/grant/v2"])
-    {
-        assert_ne!(domain, DELEGATION_GRANT_DOMAIN);
+    assert!(domains.len() >= 27, "only {} domains found", domains.len());
+    for (seal, own, public) in seals() {
+        let unsigned = map(vec![
+            ("v", Some(Value::Uint(1))),
+            ("scopes", Some(Value::Text("a:b:c".into()))),
+        ]);
+        let bytes = seal(unsigned.clone()).unwrap();
+        let decoded = cbor::decode_canonical(&bytes).unwrap();
         assert_eq!(
-            grant.verify(&key.public(), domain),
-            Err(Error::BadSignature),
-            "{domain:?}"
+            cbor::encode(&decoded.without("sig")),
+            cbor::encode(&unsigned)
         );
+        let opened = SignedMap::open(&bytes).unwrap();
+        assert_eq!(opened.verify(&public, own), Ok(()));
+        for domain in domains
+            .iter()
+            .map(String::as_str)
+            .filter(|d| d != &own)
+            .chain(["", "hl-delegation/grant/v2", "hl-delegation/request/v2"])
+        {
+            assert_eq!(
+                opened.verify(&public, domain),
+                Err(Error::BadSignature),
+                "{own} under {domain:?}"
+            );
+        }
     }
 }
 
 #[test]
-fn a_grant_seal_refuses_what_is_not_an_unsigned_map() {
-    let key = IdentityKey::from_seed(&[1; 32]);
+fn a_delegation_seal_refuses_what_is_not_an_unsigned_map() {
     let signed = map(vec![
         ("v", Some(Value::Uint(1))),
         ("sig", Some(Value::Bytes(vec![0; 64]))),
     ]);
-    for (unsigned, refusal) in [
-        (Value::Uint(1), Error::NotAMap),
-        (Value::Array(vec![]), Error::NotAMap),
-        (signed, Error::BadField("sig")),
-    ] {
-        assert_eq!(
-            key.seal_delegation_grant(unsigned.clone()),
-            Err(refusal),
-            "{unsigned:?}"
-        );
+    for (seal, own, _) in seals() {
+        for (unsigned, refusal) in [
+            (Value::Uint(1), Error::NotAMap),
+            (Value::Array(vec![]), Error::NotAMap),
+            (signed.clone(), Error::BadField("sig")),
+        ] {
+            assert_eq!(seal(unsigned.clone()), Err(refusal), "{own}: {unsigned:?}");
+        }
     }
 }
 
