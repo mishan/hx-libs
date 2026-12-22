@@ -190,6 +190,10 @@ fn a_note_is_short_printable_text() {
         "\u{85}",
         "\u{202e}",
         "\u{2028}",
+        "a\u{200b}b",
+        "\u{2066}",
+        "\u{feff}",
+        "\u{e0041}",
         &longer,
     ] {
         assert!(!note_ok(bad), "{bad:?}");

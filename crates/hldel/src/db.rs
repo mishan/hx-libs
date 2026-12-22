@@ -540,11 +540,17 @@ impl Database {
     }
 }
 
+/// Refuses what could hide or reorder text on the terminal that lists it:
+/// controls, line separators, and characters that only format. By number,
+/// since what std calls printable changes with the compiler.
 fn note_ok(note: &str) -> bool {
-    // escape_debug alters what isn't printable, and these three. The `a`
-    // is because it also alters a combining mark at the very start.
-    let plain = format!("a{note}").replace(['"', '\'', '\\'], "a");
-    note.len() <= NOTE_MAX_BYTES && plain.escape_debug().eq(plain.chars())
+    let hides = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+    };
+    note.len() <= NOTE_MAX_BYTES && !note.contains(hides)
 }
 
 /// What step 9 of `verify` refuses.
